@@ -11,3 +11,4 @@
 - 2026-12-14 큰 숫자·"공백 포함" 설명·세로 배치 구현, 주제 문서 갱신, 결정 기록 0002 → INCONCLUSIVE → VERIFIED (.pmaster/evidence/count-display/20261214-112055, 화면 확인 .pmaster/evidence/count-display/20261214-201521-drive/screenshots: 1280px·320px, 1200자에서 가로 스크롤 없음) (human interventions: 0, none)
 - 2026-12-14 확인 못 함: 폭 320px 가로 스크롤 없음과 실제 화면 위치는 이 컴퓨터의 Playwright(크로미움)로만 확인했고 CI에서는 돌지 않음. 실제 휴대폰 화면, 화면 읽기 프로그램으로 직접 들어 보기(aria-describedby 연결은 단위 테스트로만 확인). 배포·운영 DB·결제 키는 이 기능에 필요 없음
 - 2026-12-14 생략(자율 작업 규칙): pmx-review, judge, scripts/land는 실행기의 검토자와 머지 관문이 대신함
+- 2026-12-14 self-correct: nothing due
