@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Hooks for /pmx-auto (autonomous-work).
-// UserPromptSubmit: "/pmx-auto 멈춰|상태|이어서" are handled here without the model (cost 0, works at a usage limit) and
+// UserPromptSubmit: "/pmx-auto stop|status|resume" are handled here without the model (cost 0, works at a usage limit) and
 //   the prompt is blocked with the answer. "/pmx-auto <scope>" typed by a person is recorded as pending (prompt id) and
 //   goes on to the skill. Stage-1 test T4: headless sessions show CLAUDE_CODE_ENTRYPOINT=sdk-cli and
 //   CLAUDE_CODE_SESSION_ATTENDED=0 and cannot override them, so only an attended terminal session counts.
@@ -11,13 +11,16 @@ import { existsSync, mkdirSync, openSync, readFileSync, realpathSync } from "nod
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { gitConfig } from "../git-config.mjs";
+import { summary } from "./report.mjs";
 import { clearStop, isStopped, paths, pidAlive, readJson, setStop, stateDir, writeJson } from "./state.mjs";
 
 export const START_QUESTION = "자율 작업을 시작할까요?";
 export const START_LABEL = "시작";
-const STOP_WORDS = /^(멈춰|정지|stop)$/i;
-const STATUS_WORDS = /^(상태|status)$/i;
-const RESUME_WORDS = /^(이어서|resume)$/i;
+// Subcommands are English only (one form to remember and to document).
+const STOP_WORDS = /^stop$/i;
+const STATUS_WORDS = /^status$/i;
+const RESUME_WORDS = /^resume$/i;
+const REPORT_WORDS = /^report$/i;
 
 export const attended = (env) => env.CLAUDE_CODE_ENTRYPOINT === "cli" && env.CLAUDE_CODE_SESSION_ATTENDED === "1" && !env.PMX_AUTO_RUN;
 
@@ -69,10 +72,14 @@ export function onPrompt(input, env = process.env, root = env.CLAUDE_PROJECT_DIR
   if (args === null) return null;
   const dir = stateDir(root, env);
   if (STOP_WORDS.test(args)) {
-    setStop(dir, "person typed /pmx-auto 멈춰");
-    return { block: "자율 작업 정지 요청을 기록했습니다. 새 머지는 바로 막히고, 하던 단계가 끝나면 저장하고 멈춥니다. 다시 이으려면 /pmx-auto 이어서" };
+    setStop(dir, "person typed /pmx-auto stop");
+    return { block: "자율 작업 정지 요청을 기록했습니다. 새 머지는 바로 막히고, 하던 단계가 끝나면 저장하고 멈춥니다. 다시 이으려면 /pmx-auto resume" };
   }
   if (STATUS_WORDS.test(args)) return { block: statusText(dir) };
+  if (REPORT_WORDS.test(args)) {
+    const run = readJson(paths(dir).run);
+    return { block: run ? summary(run) : "자율 작업 기록이 없습니다." };
+  }
   if (!attended(env)) return { block: "/pmx-auto는 사람이 Claude Code 창에서 직접 쳐야 합니다 (화면 없는 세션·자율 작업 세션에서는 시작할 수 없음)." };
   if (!gitConfig(readCfg(root)).autoMerge) return { block: "자율 작업이 꺼져 있습니다. 터미널에서 scripts/pmx-config auto 로 먼저 켜 주세요." };
   if (RESUME_WORDS.test(args)) {
@@ -107,7 +114,20 @@ export function onAnswer(input, env = process.env, root = env.CLAUDE_PROJECT_DIR
   writeJson(paths(dir).approval, { by: "person", promptId: pending.promptId, sessionId: pending.sessionId, words: pending.words, tasks: pending.tasks, notes: pending.notes ?? [], at: new Date().toISOString(), runId: null });
   writeJson(paths(dir).pending, null);
   const pid = startRunner(root, dir, "run");
-  return { context: `자율 작업을 시작했습니다 (pid ${pid}). 이 창은 닫아도 됩니다. 상태는 /pmx-auto 상태, 정지는 /pmx-auto 멈춰.` };
+  return { context: `자율 작업을 시작했습니다 (pid ${pid}). 이 창은 닫아도 됩니다. 상태는 /pmx-auto status, 정지는 /pmx-auto stop.` };
+}
+
+// The report summary once, at the next prompt or session start after a run ends (intent 1-4: "끝나면 창에 나오고,
+//창이 닫혀 있었으면 다음에 열 때 나온다").
+export function unseenSummary(dir, env = process.env) {
+  if (!attended(env)) return null; // a headless session must not use up the one showing
+  const run = readJson(paths(dir).run);
+  if (!run || !["done", "stopped", "failed"].includes(run.status) || pidAlive(run.pid)) return null;
+  const key = `${run.id} ${run.endedAt}`;
+  const shown = path.join(dir, "shown.json");
+  if (readJson(shown)?.key === key) return null;
+  writeJson(shown, { key, at: new Date().toISOString() });
+  return `[pmx-auto] 자율 작업이 끝났습니다. 사람에게 이 요약과 보고서 링크를 그대로 먼저 보여 주세요.\n${summary(run)}`;
 }
 
 const isMain = (() => {
@@ -127,7 +147,12 @@ if (isMain) {
   }
   try {
     const event = input.hook_event_name;
-    const r = event === "UserPromptSubmit" ? onPrompt(input) : event === "PostToolUse" ? onAnswer(input) : null;
+    const root = process.env.CLAUDE_PROJECT_DIR || input.cwd;
+    let r = event === "UserPromptSubmit" ? onPrompt(input) : event === "PostToolUse" ? onAnswer(input) : null;
+    if (!r?.block && (event === "UserPromptSubmit" || event === "SessionStart")) {
+      const seen = unseenSummary(stateDir(root));
+      if (seen) r = { context: [seen, r?.context].filter(Boolean).join("\n\n") };
+    }
     if (r?.block) process.stdout.write(JSON.stringify({ decision: "block", reason: r.block }));
     else if (r?.context) process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: event, additionalContext: r.context } }));
   } catch (e) {

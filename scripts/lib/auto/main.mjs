@@ -2,21 +2,22 @@
 // scripts/pmx-auto: autonomous work (docs: intent autonomous-work).
 //   check [--json]                 readiness before the start screen (what the AI checked, what a person must do)
 //   prepare --tasks <file>         the skill hands over the task list for the start screen (needs a typed /pmx-auto)
-//   status | stop                  same as /pmx-auto 상태 | 멈춰
+//   status | stop                  same as /pmx-auto status | stop
 //   decision --id <id> --verdict reject --reason <text>   the leader disputes a finding (reviewers decide in the next round)
 //   run | resume                   the runner (started by the hook after [시작]; refuses without a person's approval)
 // The runner, not a Claude session, pushes, opens pull requests and merges. Every Claude session it starts runs with
 // the hooks frozen at the start (--settings, stage-1 test T8) and PMX_AUTO_RUN set.
 import { spawn, spawnSync } from "node:child_process";
-import { cpSync, existsSync, readFileSync, rmSync, statfsSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, readdirSync, readFileSync, rmSync, statfsSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { gitConfig } from "../git-config.mjs";
 import { isProtectedRel } from "../guard.mjs";
-import { enabled as crossEnabled, readConfig as readCrossConfig } from "../cross-review.mjs";
+import { callReviewer, enabled as crossEnabled, loadKeys, readConfig as readCrossConfig, secretProblem } from "../cross-review.mjs";
 import { exactRevertOf } from "../verify/git.mjs";
-import { runWithLimits } from "./claude.mjs";
+import { runClaude, runWithLimits } from "./claude.mjs";
+import { publish } from "./report.mjs";
 import { freeze, hashDir } from "./freeze.mjs";
 import { gateReasons, MIN_REVIEWERS, openCriticals, SAFETY_REVIEWERS, safetyFiles } from "./gate.mjs";
 import { statusText } from "./hook.mjs";
@@ -137,15 +138,19 @@ async function waitCi(root, repo, sha, { timeoutMs = 90 * 60_000, emptyGraceMs =
 const leaderPrompt = (task, run, branch) => [
   "You are the leader of autonomous work (/pmx-auto) in this worktree. A person started it and is asleep: never ask the person anything and never wait for an approval.",
   `Branch: ${branch} (from the latest origin/main). Task ${task.id}: ${task.title}${task.why ? ` (why: ${task.why})` : ""}.`,
+  ...(task.detail ? [`Details (do not copy security details into commit messages or public text):\n${task.detail}`] : []),
   `The person's words when starting: "${run.words}".`,
   "Do the task with .claude/skills/pmx-run/SKILL.md, with these autonomous rules replacing every step that asks or waits for a person:",
-  "- Decide yourself: behavior, screens, data, login policy, libraries, how to build it. Write each decision, the options and why in the feature's plan files, and write approval lines as `by 자율 작업` (not a person).",
+  "- Decide yourself: behavior, screens, data, login policy, libraries, how to build it. Never alone: put the questions of this task in one file and run `scripts/pmx-auto decide --question <file>` (Bash timeout 600000 ms). It returns independent opinions from other reviewers (user, technical and risk views); then you decide.",
+  "- Record every decision in the feature's progress.md as `- <date> decision: <what was decided> — <why> (by 자율 작업)`, and its options in the plan files.",
+  "- Every approval line names autonomous work, never a person: `- <date> approved: intent and acceptance (<n> items) by 자율 작업`. A decision record (docs/adr) says `Status: accepted by 자율 작업 (not reviewed by a person)`.",
+  "- If TASKS.md already has a line for this task (same id or title), move that line to In Progress and keep its id. Do not add a second line for it.",
   "- Order of reasons: the person's words, then product/PRODUCT.md and earlier decisions, then how the code already works, then the smaller and easier-to-undo choice.",
   "- Commit on this branch (the criteria-and-failing-test commit first, then the implementation). Do not push, open pull requests or merge: the runner does that.",
   "- Skip pmx-review, the judge agent and scripts/land: the runner's reviewers and merge gate replace them.",
   "- Deploy, production database and payment keys are not available. Build what needs them as a test double that only turns on in development and tests and stops the app from starting in production, and write it in progress.md as 확인 못 함.",
-  "- Something needed for the goal but outside this task: write it in TASKS.md only.",
-  "Finish only when scripts/verify says VERIFIED and everything is committed. Last line of your answer: DONE or BLOCKED: <reason>.",
+  "- Something needed for the goal but outside this task: if the goal cannot be met without it, run `scripts/pmx-auto add-task --title <title> --why <why>` (at most 3 in a run); otherwise write it in TASKS.md only.",
+  "Finish only when scripts/verify says VERIFIED and everything is committed. End your answer with two lines: `SUMMARY: <one plain sentence: what a user can do now>` and `DONE` (or `BLOCKED: <reason>`).",
 ].join("\n");
 
 const fixPrompt = (round, head, reasons, findings) => [
@@ -157,14 +162,14 @@ const fixPrompt = (round, head, reasons, findings) => [
 ].filter(Boolean).join("\n\n");
 
 // Frozen checks on one commit, in a separate worktree whose check commands are the frozen ones (stage-1 T11).
-function frozenChecks(root, frozen, sha, dir) {
+function frozenChecks(root, frozen, sha, dir, baseRef = "origin/main") {
   rmSync(dir, { recursive: true, force: true });
   git(root, "worktree", "prune");
   const add = git(root, "worktree", "add", "--detach", dir, sha);
   if (!add.ok) return { verify: `could not check out ${sha}: ${add.err}`, audit: "not run" };
   try {
     // Facts about the commit itself, read in this clean checkout before the frozen commands go in.
-    const base = git(dir, "merge-base", "origin/main", sha).out;
+    const base = git(dir, "merge-base", baseRef, sha).out;
     const revertOf = exactRevertOf(dir, base);
     const pkg = path.join(dir, "package.json");
     if (existsSync(pkg)) {
@@ -177,8 +182,8 @@ function frozenChecks(root, frozen, sha, dir) {
     if (existsSync(path.join(frozen, "workflow.config.json"))) cpSync(path.join(frozen, "workflow.config.json"), path.join(dir, "workflow.config.json"));
     if (git(dir, "status", "--porcelain").out) git(dir, "-c", "core.hooksPath=/dev/null", "-c", "user.name=pmx-auto", "-c", "user.email=pmx-auto@localhost", "commit", "-qam", "pmx-auto: frozen check commands");
     sh("bash", [path.join(frozen, "scripts", "worktree-deps"), dir], { cwd: dir });
-    const v = sh("bash", [path.join(frozen, "scripts", "verify"), "--all", "--base", "origin/main", "--root", dir], { cwd: dir });
-    const a = sh("bash", [path.join(frozen, "scripts", "audit-run"), dir, "--base", "origin/main"], { cwd: dir });
+    const v = sh("bash", [path.join(frozen, "scripts", "verify"), "--all", "--base", baseRef, "--root", dir], { cwd: dir });
+    const a = sh("bash", [path.join(frozen, "scripts", "audit-run"), dir, "--base", baseRef], { cwd: dir });
     const verdict = (v.out + v.err).match(/^verify: (VERIFIED|NOT VERIFIED|INCONCLUSIVE)/m)?.[1] ?? `exit ${v.code}`;
     return { verify: verdict, audit: a.code === 0 ? "PASS" : `FAIL (exit ${a.code})`, report: `${v.out}\n${a.out}`.slice(-4000), revertOf, testsRemoved: /fewer tests than the merge-base/.test(v.out) };
   } finally {
@@ -229,6 +234,36 @@ export function mainItems(cwd, base, files, ref) {
   return out;
 }
 
+// What a merged task changed, for the report: files with line ranges, decisions and things not verified, read from
+// the squash commit (progress.md lines `decision: … (by 자율 작업)` and `확인 못 함`).
+export function taskFacts(root, commit) {
+  if (!commit) return {};
+  git(root, "fetch", "-q", "origin", "main");
+  const files = git(root, "diff", "--numstat", `${commit}^`, commit).out.split("\n").filter(Boolean).map((l) => {
+    const [added, removed, file] = l.split("\t");
+    const hunk = git(root, "diff", "-U0", `${commit}^`, commit, "--", file).out.match(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/m);
+    const from = hunk ? Number(hunk[1]) : null;
+    return { file, added: Number(added) || 0, removed: Number(removed) || 0, from, to: from ? from + Math.max(0, Number(hunk[2] ?? 1) - 1) : null };
+  });
+  const added = git(root, "diff", "-U0", `${commit}^`, commit, "--", "*progress.md").out.split("\n").filter((l) => l.startsWith("+") && !l.startsWith("+++")).map((l) => l.slice(1));
+  const decisions = added.map((l) => l.match(/decision:\s*(.+?)(?:\s+—\s+(.+?))?\s*\(by 자율 작업\)/)).filter(Boolean).map((m) => ({ what: m[1], why: m[2] ?? "" }));
+  const unverified = added.filter((l) => /확인 못 함/.test(l)).map((l) => l.replace(/^-\s*/, "").trim());
+  return { files, decisions, unverified };
+}
+
+export const KEEP_RUNS = 10;
+// Removes all but the newest KEEP_RUNS run folders (names sort by time), never the current one.
+export function pruneRuns(runsDir, current, keep = KEEP_RUNS) {
+  if (!existsSync(runsDir)) return [];
+  const all = readdirSync(runsDir).filter((n) => /^\d{8}-\d{6}$/.test(n)).sort();
+  const gone = all.slice(0, Math.max(0, all.length - keep)).filter((n) => n !== current);
+  for (const n of gone) {
+    sh("chmod", ["-R", "u+w", path.join(runsDir, n)]);
+    rmSync(path.join(runsDir, n), { recursive: true, force: true });
+  }
+  return gone;
+}
+
 class Runner {
   constructor(root, mode) {
     this.reviews = {};
@@ -258,7 +293,7 @@ class Runner {
     if (run && pidAlive(run.pid) && run.pid !== process.pid) throw new Error(`a run is already going (pid ${run.pid})`);
     if (this.mode === "run") {
       if (approval.runId) throw new Error("this approval was already used; type /pmx-auto again");
-      run = { id: runId(), status: "running", words: approval.words, tasks: approval.tasks.map((t, i) => ({ id: t.id ?? `t${i + 1}`, title: t.title, why: t.why ?? "", status: "todo", shas: [] })), merged: [], startedAt: new Date().toISOString(), mainCi: null };
+      run = { id: runId(), status: "running", words: approval.words, tasks: approval.tasks.map((t, i) => ({ id: t.id ?? `t${i + 1}`, title: t.title, why: t.why ?? "", depends: t.depends ?? [], status: "todo", shas: [] })), merged: [], startedAt: new Date().toISOString(), mainCi: null };
       writeJson(this.p.approval, { ...approval, runId: run.id });
     } else {
       if (!run || approval.runId !== run.id) throw new Error("nothing to resume for this approval");
@@ -282,19 +317,22 @@ class Runner {
     const guard = sleepGuard();
     try {
       git(this.root, "fetch", "-q", "origin", "main");
+      run.startMain ??= git(this.root, "rev-parse", "origin/main").out;
+      this.report();
       // Always checked again (also on resume): the last merge's CI may not have finished, or main may have been fixed.
       run.mainCi = await waitCi(this.root, run.repo, git(this.root, "rev-parse", "origin/main").out, { shouldStop: () => this.stopped() });
-      for (const task of run.tasks) {
-        if (this.stopped()) break;
-        if (["merged", "held"].includes(task.status)) continue;
-        if (run.mainCi !== "success") {
-          setStop(this.dir, `main CI is ${run.mainCi}`);
-          this.log({ event: "stop", reason: `main CI is ${run.mainCi}` });
-          break;
+      await this.pass();
+      // Tasks held because they could not be fixed get one more try in a new session (intent 2).
+      if (!this.stopped()) {
+        for (const t of run.tasks.filter((x) => x.status === "held" && !x.retried && !/hours of work/.test(x.heldReason ?? ""))) {
+          Object.assign(t, { status: "todo", retried: true, sessionId: null, round: 0, startedAt: null, activeMs: 0, previousReason: t.heldReason });
         }
-        await this.task(task);
+        for (const t of run.tasks.filter((x) => x.status === "skipped")) t.status = "todo";
+        await this.pass();
       }
+      if (!this.stopped() && run.tasks.some((t) => t.status === "merged")) await this.finalCheck();
       run.status = this.stopped() ? "stopped" : "done";
+      if (this.stopped()) run.stopReason = readFileSync(this.p.stop, "utf8").trim().replace(/^\S+ /, "");
     } catch (e) {
       run.status = "failed";
       run.error = e.message;
@@ -304,7 +342,134 @@ class Runner {
       run.pid = null;
       run.endedAt = new Date().toISOString();
       this.save();
+      this.report();
+      this.save();
+      if (run.status === "done") this.cleanup();
     }
+  }
+
+  // One pass over the task list in order; tasks added during the run (add-task) are picked up as they come.
+  async pass() {
+    const run = this.run;
+    for (let i = 0; this.takeAdded(), i < run.tasks.length; i++) {
+      const task = run.tasks[i];
+      if (this.stopped()) return;
+      if (["merged", "held", "skipped"].includes(task.status)) continue;
+      if (run.mainCi !== "success") {
+        setStop(this.dir, `main CI is ${run.mainCi}`);
+        this.log({ event: "stop", reason: `main CI is ${run.mainCi}` });
+        return;
+      }
+      const blocked = (task.depends ?? []).filter((d) => run.tasks.some((t) => t.id === d && t.status !== "merged"));
+      if (blocked.length) {
+        task.status = "skipped";
+        task.heldReason = `먼저 끝나야 하는 작업이 머지되지 않음: ${blocked.join(", ")}`;
+        this.save();
+        continue;
+      }
+      await this.task(task);
+      this.report();
+      // Three holds in a row for the same reason (login expired, CI down) stop the whole run (intent 5).
+      if (task.status === "held") {
+        const key = String(task.heldReason ?? "").replace(/[0-9a-f]{7,}|\d+/g, "#").slice(0, 80);
+        run.holdStreak = run.holdStreak?.key === key ? { key, n: run.holdStreak.n + 1 } : { key, n: 1 };
+        if (run.holdStreak.n >= 3) {
+          setStop(this.dir, `3 tasks in a row held for the same reason: ${task.heldReason}`);
+          this.save();
+          return;
+        }
+      } else if (task.status === "merged") run.holdStreak = null;
+      this.save();
+    }
+  }
+
+  // Tasks the leader added with `scripts/pmx-auto add-task` (at most 3 a run, written outside run.json).
+  takeAdded() {
+    for (const a of readLines(path.join(this.runDir, "added.jsonl"))) {
+      if (this.run.tasks.some((t) => t.id === a.id)) continue;
+      if (this.run.tasks.filter((t) => t.added).length >= 3) break;
+      this.run.tasks.push({ id: a.id, title: a.title, why: a.why, depends: [], status: "todo", shas: [], added: true, addedBy: a.task });
+      this.log({ event: "task-added", id: a.id, by: a.task });
+    }
+  }
+
+  report() {
+    try {
+      const vis = gh(this.root, "repo", "view", "--json", "visibility", "--jq", ".visibility");
+      const r = publish(this.root, this.run, { repo: this.run.repo, publicRepo: vis.out !== "PRIVATE", final: this.run.final ?? null });
+      if (r.problem) this.log({ event: "report-problem", problem: r.problem });
+      this.save();
+    } catch (e) {
+      this.log({ event: "report-problem", problem: e.message });
+    }
+  }
+
+  // Final check (intent 5): the whole change since the start, reviewed together, all checks again. A critical finding
+  // becomes one fix task merged the same way; if that does not settle it, the report says so at the top.
+  async finalCheck(again = false) {
+    const run = this.run;
+    git(this.root, "fetch", "-q", "origin", "main");
+    const head = git(this.root, "rev-parse", "origin/main").out;
+    const checks = frozenChecks(this.root, run.frozenDir, head, this.workDir("judge"), run.startMain);
+    const diff = git(this.root, "diff", `${run.startMain}...${head}`).out.slice(0, 400_000);
+    const ctx = {
+      runDir: path.join(this.runDir, "final"), runId: run.id, root: this.root, sha: head, round: again ? 2 : 1, settings: path.join(run.frozenDir, "settings.json"),
+      words: run.words, acceptance: null, diff, open: [], decisions: "",
+      worktreeAt: (sha, seat) => {
+        const d = this.workDir("final", seat);
+        if (!existsSync(d)) {
+          git(this.root, "worktree", "add", "--detach", d, sha);
+          sh("bash", [path.join(run.frozenDir, "scripts", "worktree-deps"), d], { cwd: d });
+        }
+        return d;
+      },
+    };
+    const seats = [{ id: "together-1", perspective: "together", kind: "claude" }, { id: "goal-2", perspective: "goal", kind: "claude" }, { id: "security-3", perspective: "security", kind: "claude" }];
+    const results = await reviewCommit(ctx, seats);
+    for (const x of seats) git(this.root, "worktree", "remove", "--force", this.workDir("final", x.id));
+    const ok = results.filter((x) => x.ok);
+    const criticals = ok.flatMap((x) => (x.findings ?? []).filter((f) => f.severity === "critical"));
+    run.final = { head, verify: checks.verify, ci: run.mainCi, reviewers: ok.length, criticals: criticals.length, failed: null };
+    this.log({ event: "final-check", head, verify: checks.verify, reviewers: ok.length, criticals: criticals.length });
+    if (ok.length < 3) {
+      run.final.failed = `최종 점검 검토자가 ${ok.length}명만 답함 (3명 필요). 함께 동작하는지 확인하지 못했습니다`;
+      return this.save();
+    }
+    // Security findings are described only in the local report and the fix session, never in public text (PR, issue).
+    const pub = (f) => (f.perspective === "security" ? "보안 문제 (내 컴퓨터 보고서에)" : f.title);
+    const withPerspective = ok.flatMap((x) => (x.findings ?? []).filter((f) => f.severity === "critical").map((f) => ({ ...f, perspective: x.perspective })));
+    run.final.secret = withPerspective.filter((f) => f.perspective === "security").map((f) => `${f.title}: ${f.detail}`);
+    const problems = [...(checks.verify === "VERIFIED" ? [] : [`전체 검사 ${checks.verify}`]), ...withPerspective.map(pub)];
+    if (!problems.length) return this.save();
+    if (again || this.stopped() || run.tasks.some((t) => t.id === "FINAL-FIX")) {
+      run.final.failed = problems.join("; ");
+      return this.save();
+    }
+    const fix = { id: "FINAL-FIX", title: "최종 점검에서 나온 문제 고치기", why: `작업들을 함께 검토하니 문제가 나왔다: ${problems.join(" / ")}`, detail: withPerspective.map((f) => `- ${f.title}: ${f.detail}${f.file ? ` (${f.file})` : ""}`).join("\n"), depends: [], status: "todo", shas: [], added: true, addedBy: "final-check" };
+    run.tasks.push(fix);
+    this.save();
+    await this.task(fix);
+    this.report();
+    if (fix.status !== "merged") {
+      run.final.failed = `${problems.join("; ")} (고치는 작업도 보류됨: ${fix.heldReason})`;
+      return this.save();
+    }
+    return this.finalCheck(true);
+  }
+
+  // A finished run keeps only its report, log and review records; the frozen copy and worktrees go. Only the 10 most
+  // recent runs of a repository are kept (user decision 2026-12-14). Stopped or failed runs stay until the next start.
+  cleanup() {
+    const step = (fn) => { try { fn(); } catch (e) { this.log({ event: "cleanup-problem", problem: e.message }); } };
+    for (const dir of [this.workDir(), this.run.frozenDir]) {
+      step(() => {
+        if (!dir || !existsSync(dir)) return;
+        sh("chmod", ["-R", "u+w", dir]);
+        rmSync(dir, { recursive: true, force: true });
+      });
+    }
+    step(() => git(this.root, "worktree", "prune"));
+    step(() => pruneRuns(path.join(this.dir, "runs"), this.run.id));
   }
 
   // Worktrees live outside the protected state folder, or the guard would block every edit in them.
@@ -366,10 +531,13 @@ class Runner {
         task.step = "leader";
         this.save();
         const r = await this.leader(task, wt, prompt);
+        const said = String(r.text ?? "").match(/^SUMMARY:\s*(.+)$/m)?.[1];
+        if (said) task.summary = said.trim();
         if (this.stopped()) return this.save();
         if (!r.ok) {
           const sig = `leader: ${r.error}`;
           failures.set(sig, (failures.get(sig) ?? 0) + 1);
+        task.attempts = [...new Set([...(task.attempts ?? []), sig.slice(0, 120)])].slice(-6);
           if (failures.get(sig) >= 3) return this.hold(task, sig, task.pr);
           prompt = "Continue the task where you stopped.";
           continue;
@@ -390,6 +558,7 @@ class Runner {
       if (head === git(wt, "rev-parse", "origin/main").out) {
         const sig = "no commits";
         failures.set(sig, (failures.get(sig) ?? 0) + 1);
+        task.attempts = [...new Set([...(task.attempts ?? []), sig.slice(0, 120)])].slice(-6);
         if (failures.get(sig) >= 3) return this.hold(task, "the leader made no commits");
         prompt = "There are no commits on this branch yet. Do the task and commit it.";
         continue;
@@ -401,6 +570,7 @@ class Runner {
       if (checks.verify !== "VERIFIED" || checks.audit !== "PASS") {
         const sig = `checks: ${checks.verify} / ${checks.audit}`;
         failures.set(sig, (failures.get(sig) ?? 0) + 1);
+        task.attempts = [...new Set([...(task.attempts ?? []), sig.slice(0, 120)])].slice(-6);
         this.log({ task: task.id, event: "checks", head, verify: checks.verify, audit: checks.audit });
         if (failures.get(sig) >= 3) return this.hold(task, sig, task.pr);
         prompt = `The frozen checks (the ones fixed at the start of the run) failed on ${head.slice(0, 12)}:\n${checks.report}\nFix it and commit. Last line: DONE or BLOCKED: <reason>.`;
@@ -425,6 +595,7 @@ class Runner {
       if (ci !== "success") {
         const sig = `ci: ${ci}`;
         failures.set(sig, (failures.get(sig) ?? 0) + 1);
+        task.attempts = [...new Set([...(task.attempts ?? []), sig.slice(0, 120)])].slice(-6);
         this.log({ task: task.id, event: "ci", head, state: ci });
         if (failures.get(sig) >= 3) return this.hold(task, `CI ${ci} on ${head.slice(0, 12)}`, task.pr);
         const failed = gh(this.root, "pr", "checks", String(task.pr)).out.slice(-3000);
@@ -458,6 +629,7 @@ class Runner {
       let results = await reviewCommit(ctx, lineup({ need, changed, external }));
       // A failed seat is replaced by a Claude reviewer once; fewer than needed means no merge this round.
       const failedSeats = results.filter((x) => !x.ok);
+      task.checks = { verify: checks.verify, audit: checks.audit };
       if (failedSeats.length) results = results.concat(await reviewCommit(ctx, failedSeats.map((x, i) => ({ id: `${x.perspective}-retry-${task.round}-${i + 1}`, perspective: x.perspective, kind: "claude" }))));
       for (const x of results) if (x.kind === "claude") git(this.root, "worktree", "remove", "--force", this.workDir("review", head.slice(0, 12), x.reviewer));
       // The gate, with the frozen tools' facts.
@@ -481,6 +653,9 @@ class Runner {
       };
       const reasons = gateReasons(facts);
       this.log({ task: task.id, event: "gate", head, round: task.round, reasons });
+      task.reviewers = new Set(this.reviews[task.id].filter((x) => x.sha === head && x.ok).map((x) => x.reviewer)).size;
+      const open = new Set(openCriticals(reviews, head).map((f) => f.id));
+      task.findings = this.reviews[task.id].filter((x) => x.ok).flatMap((x) => (x.findings ?? []).map((f) => ({ id: f.id, severity: f.severity, title: f.title, file: f.file, line: f.line, perspective: x.perspective, closed: !open.has(f.id) })));
       if (!reasons.length) return this.merge(task, head);
       if (!facts.headContainsMain) continue; // main moved during review: rebase, check and review again
       if (facts.stopped || !facts.frozenHashOk || facts.mainCi !== "success") {
@@ -490,6 +665,7 @@ class Runner {
       const findings = results.flatMap((x) => x.findings ?? []);
       const sig = `gate: ${reasons.join(" | ").replace(/[0-9a-f]{7,}|\d+/g, "#")}`;
       failures.set(sig, (failures.get(sig) ?? 0) + 1);
+        task.attempts = [...new Set([...(task.attempts ?? []), sig.slice(0, 120)])].slice(-6);
       if (failures.get(sig) >= 3) return this.hold(task, `the same problem 3 times: ${reasons[0]}`, task.pr);
       // The leader fixes (new commit) or disputes (decision); either way the next round reviews the head again.
       prompt = fixPrompt(task.round, head, reasons, findings);
@@ -506,6 +682,7 @@ class Runner {
     task.step = "merge";
     task.mergeStarted = head;
     this.save();
+    gh(this.root, "pr", "ready", String(task.pr)); // a held task's PR was turned into a draft; a retry undoes that
     const m = gh(this.root, "pr", "merge", String(task.pr), "--squash", "--match-head-commit", head);
     let view = {};
     for (let i = 0; i < 5 && !view.state; i++) {
@@ -522,6 +699,7 @@ class Runner {
       return this.hold(task, `merge refused: ${m.err}`, task.pr);
     }
     task.status = "merged";
+    Object.assign(task, taskFacts(this.root, view.mergeCommit?.oid));
     task.mergeCommit = view.mergeCommit?.oid;
     run.merged.push({ pr: task.pr, sha: head, mergeCommit: task.mergeCommit, task: task.id });
     this.log({ task: task.id, event: "merged", pr: task.pr, head });
@@ -550,9 +728,37 @@ export function reconcile(root, run) {
   return run;
 }
 
+// Questions a person used to answer (intent 4): other reviewers give their view separately, the leader decides.
+// Cross-review models when on (text only), else three Claude sessions that may read the code but not change it.
+const VIEWS = { user: "the person who will use this product", tech: "the engineer who keeps this code working", risk: "someone looking for what could go wrong (data loss, security, cost, hard to undo)" };
+export async function decide(root, run, question, { runner = runClaude } = {}) {
+  const prompt = (view) => [
+    `Autonomous work must decide the questions below without the person, who said: "${run.words}". Give your view as ${VIEWS[view]}.`,
+    "For each question: your recommendation, why, and what would make you change it. Under 300 words. Follow the project's product/PRODUCT.md and AGENTS.md. Do not change any file.",
+    "", question,
+  ].join("\n");
+  const cross = readCrossConfig(root);
+  const external = crossEnabled(cross) ? (cross.crossReview.reviewers ?? []).slice(0, 3) : [];
+  const views = Object.keys(VIEWS);
+  const keys = external.length ? loadKeys(root, external) : {};
+  return Promise.all(views.map(async (view, i) => {
+    const r = external[i];
+    if (r) {
+      try {
+        if (!secretProblem(prompt(view), keys)) return { view, by: r.name ?? r.provider, ok: true, text: await callReviewer(r, prompt(view), keys, 4 * 60_000) };
+      } catch {
+        // falls back to Claude
+      }
+    }
+    // Bash in the leader allows 10 minutes: external 4 + Claude 4 at most, and no waiting on a usage limit.
+    const res = await runner({ cwd: root, prompt: prompt(view), timeoutMs: 4 * 60_000, permissionMode: "default", disallowedTools: ["Edit", "Write", "MultiEdit", "NotebookEdit", "Bash"], env: { PMX_AUTO_RUN: run.id, PMX_AUTO_ROLE: "decide" } });
+    return { view, by: "claude", ok: res.ok, text: res.ok ? res.text : `(답 없음: ${res.error})` };
+  }));
+}
+
 async function main(argv) {
   const [cmd, ...rest] = argv;
-  const { values } = parseArgs({ args: rest, allowPositionals: true, options: { root: { type: "string" }, json: { type: "boolean" }, tasks: { type: "string" }, id: { type: "string" }, verdict: { type: "string" }, reason: { type: "string" } } });
+  const { values } = parseArgs({ args: rest, allowPositionals: true, options: { root: { type: "string" }, json: { type: "boolean" }, tasks: { type: "string" }, id: { type: "string" }, verdict: { type: "string" }, reason: { type: "string" }, title: { type: "string" }, why: { type: "string" }, question: { type: "string" } } });
   const root = path.resolve(values.root ?? process.env.CLAUDE_PROJECT_DIR ?? ".");
   const top = git(root, "rev-parse", "--show-toplevel");
   if (!top.ok) return console.error("pmx-auto: not a git repository"), 2;
@@ -581,8 +787,30 @@ async function main(argv) {
     appendLine(path.join(p.runDir(run.id), "decisions.jsonl"), { at: new Date().toISOString(), task: task?.id, id: values.id, verdict: "reject", reason: values.reason, by: "leader" });
     return console.log(`기록했습니다: ${values.id} (다음 검토에서 검토자가 판단합니다)`), 0;
   }
+  if (cmd === "add-task") {
+    const run = readJson(p.run);
+    if (!run || !values.title) return console.error("usage: scripts/pmx-auto add-task --title <title> --why <why>"), 2;
+    const file = path.join(p.runDir(run.id), "added.jsonl");
+    const added = readLines(file);
+    const ids = new Set([...added.map((a) => a.id), ...run.tasks.filter((t) => t.added && t.addedBy !== "final-check").map((t) => t.id)]);
+    if (ids.size >= 3) return console.error("pmx-auto add-task: a run adds at most 3 tasks. Write it in TASKS.md instead."), 1;
+    const task = run.tasks.find((t) => t.status === "working");
+    const id = `ADD-${ids.size + 1}`;
+    appendLine(file, { id, title: values.title, why: values.why ?? "", task: task?.id, at: new Date().toISOString() });
+    return console.log(`추가했습니다: ${id} ${values.title} (지금 작업 다음에 합니다)`), 0;
+  }
+  if (cmd === "decide") {
+    const run = readJson(p.run);
+    if (!run || !values.question) return console.error("usage: scripts/pmx-auto decide --question <file>"), 2;
+    const question = readFileSync(values.question, "utf8");
+    const opinions = await decide(root, run, question);
+    appendLine(path.join(p.runDir(run.id), "decide.jsonl"), { at: new Date().toISOString(), task: run.tasks.find((t) => t.status === "working")?.id, question, opinions });
+    for (const o of opinions) console.log(`=== ${o.view} (${o.by})\n${o.text}\n`);
+    if (opinions.filter((o) => o.ok).length < 2) console.log("(답한 검토자가 2명 미만입니다. 더 작고 되돌리기 쉬운 쪽을 고르고 그 이유를 적으세요.)");
+    return 0;
+  }
   if (cmd === "run" || cmd === "resume") {
-    if (!process.env.PMX_AUTO_RUNNER) return console.error("pmx-auto: the runner is started by the /pmx-auto hook after [시작], or by /pmx-auto 이어서"), 2;
+    if (!process.env.PMX_AUTO_RUNNER) return console.error("pmx-auto: the runner is started by the /pmx-auto hook after [시작], or by /pmx-auto resume"), 2;
     if (cmd === "resume") {
       const run = readJson(p.run);
       if (run) writeJson(p.run, reconcile(root, run));
@@ -590,7 +818,7 @@ async function main(argv) {
     await new Runner(root, cmd).start();
     return 0;
   }
-  console.error("usage: scripts/pmx-auto check [--json] | prepare --tasks <file> | status | stop | decision --id <id> --verdict reject --reason <text>");
+  console.error("usage: scripts/pmx-auto check [--json] | prepare --tasks <file> | status | stop | decision --id <id> --verdict reject --reason <text> | decide --question <file> | add-task --title <t> --why <w>");
   return 2;
 }
 

@@ -6,20 +6,16 @@ disable-model-invocation: true
 
 # pmx-auto
 
-The hook (`scripts/lib/auto/hook.mjs`) already handled `/pmx-auto 멈춰`, `상태` and `이어서` without you. You only see `/pmx-auto <scope>` (or `보고서`, or nothing). Never start the runner yourself: the hook starts it when the person picks [시작]. Write everything the person reads in the `docsLanguage` of `workflow.config.json`, in plain words, and give no OS-specific menu paths (Mac and Windows).
+The hook (`scripts/lib/auto/hook.mjs`) already handled `/pmx-auto stop`, `status`, `resume` and `report` without you (subcommands are English only). You only see `/pmx-auto <scope>` or `/pmx-auto` alone. Never start the runner yourself: the hook starts it when the person picks [시작]. Write everything the person reads in the `docsLanguage` of `workflow.config.json`, in plain words, and give no OS-specific menu paths (Mac and Windows).
 
 ## No scope
 
 Ask once, in one short line, what to do (for example `모든 작업`, `T-010부터 T-014까지`, `로그인 기능 완성`). Stop there; the person types `/pmx-auto <scope>` again.
 
-## `보고서`
-
-Show the summary of the last run: `scripts/pmx-auto status`, and the report issue link if there is one. Stop.
-
 ## `<scope>`
 
-1. Make the task list. `모든 작업`: every feature in `product/PRODUCT.md` and every open item in `TASKS.md` that is not done. Otherwise only what the scope names. One task = one pull request a reviewer can read; order them so a task comes after the tasks it needs. Ask nothing about planning: the leader decides those with reviewers during the run.
-2. Write it to a file in your scratchpad as `{"tasks":[{"id":"T-010","title":"…","why":"…"}],"notes":["…"]}` (notes: things to know, such as "결제 키가 없어 주문은 시험용 가짜 결제로 만듭니다") and run `scripts/pmx-auto prepare --tasks <file>`.
+1. Make the task list. `모든 작업`: every feature in `product/PRODUCT.md` and every open item in `TASKS.md` that is not done. Otherwise only what the scope names. One task = one pull request a reviewer can read; order them so a task comes after the tasks it needs, and list those in `depends`. Ask nothing about planning: the leader decides those with reviewers during the run.
+2. Write it to a file in your scratchpad as `{"tasks":[{"id":"T-010","title":"…","why":"…","depends":["T-009"]}],"notes":["…"]}` (use the TASKS.md id when the task has one) (notes: things to know, such as "결제 키가 없어 주문은 시험용 가짜 결제로 만듭니다") and run `scripts/pmx-auto prepare --tasks <file>`.
 3. Run `scripts/pmx-auto check`. If any line has ✗, show the whole check output and the fix for each ✗, then offer only [다시 확인] [취소] with AskUserQuestion. [다시 확인] runs the check again.
 4. When nothing has ✗, call AskUserQuestion once. The question must start with exactly `자율 작업을 시작할까요?` and the options must be labeled exactly `시작`, `범위 바꾸기` and `취소`. Put the one-page summary in the question text:
 
