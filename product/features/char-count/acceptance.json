@@ -1,0 +1,35 @@
+{
+  "feature": "char-count",
+  "items": [
+    {
+      "id": "empty-input",
+      "description": "빈 입력은 글자 수 0, 공백 뺀 글자 수 0이고, 공백만 있는 입력은 공백 뺀 글자 수가 0이다",
+      "steps": ["빈 문자열을 센다", "띄어쓰기 세 개를 센다"],
+      "verify": "cd frontend && npx --no-install vitest run src/features/char-count/count-empty.test.ts"
+    },
+    {
+      "id": "count-with-spaces",
+      "description": "글자 수는 띄어쓰기·탭·줄바꿈을 포함한 모든 글자를 센다",
+      "steps": ["'안녕 하세요'를 센다 (6)", "탭과 줄바꿈이 섞인 글을 센다"],
+      "verify": "cd frontend && npx --no-install vitest run src/features/char-count/count-with-spaces.test.ts"
+    },
+    {
+      "id": "count-without-spaces",
+      "description": "공백 뺀 글자 수는 띄어쓰기, 탭, 줄바꿈, 줄바꿈 없는 공백, 전각 공백을 빼고 센다",
+      "steps": ["'안녕 하세요'를 센다 (5)", "여러 종류의 공백이 섞인 글을 센다"],
+      "verify": "cd frontend && npx --no-install vitest run src/features/char-count/count-without-spaces.test.ts"
+    },
+    {
+      "id": "emoji-one-char",
+      "description": "이모지는 화면에 보이는 대로 1글자로 센다 (👍, 피부색 👍🏽, 가족 👨‍👩‍👧, 국기 🇰🇷)",
+      "steps": ["'👍'를 센다 (1)", "결합 이모지를 각각 센다 (1)", "'좋아요👍'를 센다 (4)"],
+      "verify": "cd frontend && npx --no-install vitest run src/features/char-count/count-emoji.test.ts"
+    },
+    {
+      "id": "screen-live-update",
+      "description": "화면은 처음에 두 숫자를 0으로 보여 주고, 입력 칸에 글을 쓰면 글자 수와 공백 뺀 글자 수가 바로 바뀐다",
+      "steps": ["앱을 연다", "두 숫자가 0인지 본다", "입력 칸에 '좋아요 👍'를 쓴다", "글자 수 5, 공백 뺀 글자 수 4인지 본다"],
+      "verify": "cd frontend && npx --no-install vitest run src/features/char-count/CharCounter.test.tsx"
+    }
+  ]
+}
