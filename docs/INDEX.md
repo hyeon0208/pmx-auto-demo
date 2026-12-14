@@ -6,8 +6,12 @@
 
 ## 주제 문서 (지금 어떻게 동작하나)
 
-아직 없음.
+| 문서 | 언제 읽나 |
+|---|---|
+| [글자 수 세기](topics/char-count.md) | Read when changing how characters or spaces are counted, or the character count screen. |
 
 ## 결정 기록 (왜 그렇게 골랐나)
 
-아직 없음.
+| 문서 | 언제 읽나 |
+|---|---|
+| [0001 글자는 문자소(grapheme)로 센다](adr/0001-count-graphemes.md) | Read when you wonder why characters are counted as graphemes with Intl.Segmenter, or want to change the counting unit or what counts as a space. |

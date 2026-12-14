@@ -12,3 +12,29 @@ body,
 body {
   min-width: 320px;
 }
+
+.char-counter {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: 720px;
+  margin: 0 auto;
+  padding: 16px;
+}
+
+.char-counter textarea {
+  width: 100%;
+  min-height: 160px;
+  font: inherit;
+}
+
+.char-counter dl {
+  display: flex;
+  gap: 24px;
+  margin: 0;
+}
+
+.char-counter dd {
+  margin: 0;
+  font-size: 1.5rem;
+}
