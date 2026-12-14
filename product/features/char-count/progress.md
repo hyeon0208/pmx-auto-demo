@@ -7,3 +7,4 @@
 - 2026-12-14 문자소 세기·화면·결정 기록 0001·주제 문서 → NOT RUN → VERIFIED (.pmaster/evidence/char-count/20261214-100227, 화면 확인 .pmaster/evidence/char-count/20261214-190158-drive/screenshots) (human interventions: 0, none)
 - 2026-12-14 확인 못 함: `Intl.Segmenter`가 없는 오래된 브라우저(Firefox 125 미만 등)에서의 동작, 실제 휴대폰 화면. 배포·운영 DB·결제 키는 이 기능에 필요 없음
 - 2026-12-14 생략(자율 작업 규칙): pmx-review, judge, scripts/land는 실행기의 검토자와 머지 관문이 대신함
+- 2026-12-14 self-correct: nothing due
