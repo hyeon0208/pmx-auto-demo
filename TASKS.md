@@ -8,7 +8,6 @@
 
 ## Planned
 
-- [ ] T-002 기본 표시 기준: 처음 화면에 공백 포함 글자 수와 공백 뺀 글자 수 중 무엇을 크게 보여 줄지 정해 바꾼다 -> skill: pmx-run -> verify: scripts/verify --all
 - [ ] T-003 글자 수 제한: 입력은 최대 500자까지만 받고, 넘으면 더 입력되지 않게 막는다 -> skill: pmx-run -> verify: scripts/verify --all
 - [ ] T-004 원고지 매수: 1000자 이상 긴 글을 붙여 넣으면 200자 원고지 몇 장인지 보여 준다 -> skill: pmx-run -> verify: scripts/verify --all
 
@@ -17,6 +16,8 @@
 - [ ] T-003 [docs] 글자 세는 규칙(문자소, 유니코드 공백, `docs/adr/0001-count-graphemes.md`)을 `product/PRODUCT.md` 정책 절로 옮기고 char-count intent는 그곳을 가리키게 하기 -> files: product/ -> verify: 사람이 `product/PRODUCT.md` 승인 -> commit: feat: 글자 세는 규칙 정책
 
 ## In Progress
+
+- [ ] T-002 기본 표시 기준: 처음 화면에 공백 포함 글자 수와 공백 뺀 글자 수 중 무엇을 크게 보여 줄지 정해 바꾼다 -> skill: pmx-run -> verify: scripts/verify --all -> feature: count-display -> commit: feat(fe): 기본 표시 기준
 
 ## Completed
 
