@@ -8,14 +8,14 @@
 
 ## Planned
 
-- [ ] T-004 원고지 매수: 1000자 이상 긴 글을 붙여 넣으면 200자 원고지 몇 장인지 보여 준다 -> skill: pmx-run -> verify: scripts/verify --all
-  - 막힘(blocked, 사람 결정 필요): T-003에서 입력을 500자로 제한했으므로(`docs/adr/0003-limit-500-graphemes.md`) 1000자 이상을 붙여 넣을 수 없다. 제한을 올릴지, 원고지 매수 기준을 500자 안으로 바꿀지 사람이 정한 뒤 시작한다. 자율 작업이 혼자 제한을 풀지 않는다
-
 - [ ] T-001 [docs] 제품 정책과 사용자 흐름 확정 -> verify: 사람이 `product/PRODUCT.md` 승인 -> commit: feat: 제품 정책
 - [ ] T-002 [docs] 첫 기능 기획(`pmx-plan`) -> depends: T-001 -> verify: 사람이 그 기능의 `acceptance.json` 승인 -> skill: pmx-plan -> commit: test: 첫 기능 수용 기준
 - [ ] T-003 [docs] 글자 세는 규칙(문자소, 유니코드 공백, `docs/adr/0001-count-graphemes.md`)을 `product/PRODUCT.md` 정책 절로 옮기고 char-count intent는 그곳을 가리키게 하기 -> files: product/ -> verify: 사람이 `product/PRODUCT.md` 승인 -> commit: feat: 글자 세는 규칙 정책
 
 ## In Progress
+
+- [ ] T-004 원고지 매수: 1000자 이상 긴 글을 붙여 넣으면 200자 원고지 몇 장인지 보여 준다 -> skill: pmx-run -> verify: scripts/verify --all -> feature: manuscript-pages -> commit: feat(fe): 원고지 매수
+  - 500자 제한(T-003)과의 충돌은 자율 작업이 검토자 의견을 받아 정한다(`product/features/manuscript-pages/intent.md`)
 
 ## Completed
 
