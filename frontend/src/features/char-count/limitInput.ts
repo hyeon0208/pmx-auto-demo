@@ -8,12 +8,15 @@ const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
 export type LimitedInput = {
   text: string
   caret: number
+  // Count of the whole text before trimming, reused so nothing is counted twice.
+  attemptedTotal: number
 }
 
 // Keeps only as much of the newly inserted text as fits and never drops the text that was already there,
 // like the browser's maxLength but counted in graphemes. Returns null when the next text already fits.
 export function limitInput(previous: string, next: string): LimitedInput | null {
-  if (countCharacters(next).total <= MAX_CHARACTERS) return null
+  const attemptedTotal = countCharacters(next).total
+  if (attemptedTotal <= MAX_CHARACTERS) return null
 
   const shorter = Math.min(previous.length, next.length)
   let prefix = 0
@@ -47,5 +50,5 @@ export function limitInput(previous: string, next: string): LimitedInput | null 
     fitting = fitting.slice(0, -1)
   }
   const middle = fitting.join('')
-  return { text: head + middle + tail, caret: head.length + middle.length }
+  return { text: head + middle + tail, caret: head.length + middle.length, attemptedTotal }
 }
