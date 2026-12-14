@@ -15,3 +15,4 @@
 | 문서 | 언제 읽나 |
 |---|---|
 | [0001 글자는 문자소(grapheme)로 센다](adr/0001-count-graphemes.md) | Read when you wonder why characters are counted as graphemes with Intl.Segmenter, or want to change the counting unit or what counts as a space. |
+| [0002 공백 포함 글자 수를 크게 보여 준다](adr/0002-primary-count-with-spaces.md) | Read when you wonder why the count with spaces is the large number on the screen, or want to change which count is shown large or add a switch. |

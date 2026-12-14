@@ -17,8 +17,7 @@
 
 ## In Progress
 
-- [ ] T-002 기본 표시 기준: 처음 화면에 공백 포함 글자 수와 공백 뺀 글자 수 중 무엇을 크게 보여 줄지 정해 바꾼다 -> skill: pmx-run -> verify: scripts/verify --all -> feature: count-display -> commit: feat(fe): 기본 표시 기준
-
 ## Completed
 
+- [x] T-002 기본 표시 기준: 처음 화면에 공백 포함 글자 수와 공백 뺀 글자 수 중 무엇을 크게 보여 줄지 정해 바꾼다 -> skill: pmx-run -> verify: scripts/verify --all -> feature: count-display -> commit: feat(fe): 기본 표시 기준
 - [x] T-001 글자 수 세기: 입력한 글의 글자 수와 공백 뺀 글자 수를 보여 준다. 빈 입력과 이모지(👍는 1글자)도 맞게 센다 -> skill: pmx-run -> verify: scripts/verify --all -> feature: char-count -> commit: feat(fe): 글자 수 세기

@@ -30,11 +30,31 @@ body {
 
 .char-counter dl {
   display: flex;
-  gap: 24px;
+  flex-direction: column;
+  gap: 8px;
   margin: 0;
 }
 
 .char-counter dd {
   margin: 0;
-  font-size: 1.5rem;
+}
+
+.char-counter .count-primary output {
+  font-size: 2.5rem;
+  font-weight: 700;
+  line-height: 1.2;
+}
+
+.char-counter .count-note {
+  font-size: 0.875rem;
+}
+
+.char-counter .count-secondary {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+}
+
+.char-counter .count-secondary output {
+  font-size: 1rem;
 }
