@@ -10,9 +10,10 @@
 
 - [ ] T-001 [docs] 제품 정책과 사용자 흐름 확정 -> verify: 사람이 `product/PRODUCT.md` 승인 -> commit: feat: 제품 정책
 - [ ] T-002 [docs] 첫 기능 기획(`pmx-plan`) -> depends: T-001 -> verify: 사람이 그 기능의 `acceptance.json` 승인 -> skill: pmx-plan -> commit: test: 첫 기능 수용 기준
+- [ ] T-003 [docs] 글자 세는 규칙(문자소, 유니코드 공백, `docs/adr/0001-count-graphemes.md`)을 `product/PRODUCT.md` 정책 절로 옮기고 char-count intent는 그곳을 가리키게 하기 -> files: product/ -> verify: 사람이 `product/PRODUCT.md` 승인 -> commit: feat: 글자 세는 규칙 정책
 
 ## In Progress
 
-- [ ] T-001 글자 수 세기: 입력한 글의 글자 수와 공백 뺀 글자 수를 보여 준다. 빈 입력과 이모지(👍는 1글자)도 맞게 센다 -> skill: pmx-run -> verify: scripts/verify --all -> feature: char-count -> commit: feat(fe): 글자 수 세기
-
 ## Completed
+
+- [x] T-001 글자 수 세기: 입력한 글의 글자 수와 공백 뺀 글자 수를 보여 준다. 빈 입력과 이모지(👍는 1글자)도 맞게 센다 -> skill: pmx-run -> verify: scripts/verify --all -> feature: char-count -> commit: feat(fe): 글자 수 세기
