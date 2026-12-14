@@ -1,0 +1,35 @@
+{
+  "feature": "count-display",
+  "items": [
+    {
+      "id": "primary-note",
+      "description": "공백 포함 글자 수(큰 숫자)에는 '공백 포함' 설명이 이어져 있고, 두 숫자 칸에는 여전히 숫자만 있다",
+      "steps": [
+        "화면을 연다",
+        "'글자 수' 숫자의 설명이 '공백 포함'인지 본다",
+        "'공백 뺀 글자 수' 숫자에는 그 설명이 없는지 본다",
+        "두 숫자 칸이 0만 담고 있는지 본다"
+      ],
+      "verify": "cd frontend && npx --no-install vitest run src/features/char-count/count-display.test.tsx"
+    },
+    {
+      "id": "primary-larger",
+      "description": "공백 포함 글자 수 숫자의 글씨가 공백 뺀 글자 수 숫자의 1.5배 이상으로 크다(실제 styles.css 규칙으로 판단)",
+      "steps": [
+        "styles.css를 적용해 화면을 연다",
+        "두 숫자의 글씨 크기를 잰다"
+      ],
+      "verify": "cd frontend && npx --no-install vitest run src/features/char-count/count-display-style.test.tsx -t primary-larger"
+    },
+    {
+      "id": "secondary-below",
+      "description": "숫자 목록이 세로로 쌓여 공백 뺀 글자 수가 큰 숫자 아래 줄에 놓인다(실제 styles.css 규칙으로 판단). 폭 320px의 가로 스크롤 없음은 브라우저 확인(e2e/count-display.spec.ts)으로만 본다",
+      "steps": [
+        "styles.css를 적용해 화면을 연다",
+        "공백 뺀 글자 수가 큰 숫자 뒤에 있는지 본다",
+        "숫자 목록이 세로로 쌓이는지 본다"
+      ],
+      "verify": "cd frontend && npx --no-install vitest run src/features/char-count/count-display-style.test.tsx -t secondary-below"
+    }
+  ]
+}
