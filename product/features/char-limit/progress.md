@@ -8,3 +8,9 @@
 - 2026-12-14 decision: e2e/count-display.spec.ts는 같은 1200자를 넣고 500/375를 기대하도록 바꾼다 — 긴 글·좁은 화면 확인을 지키며 잘리는 동작도 본다 (by 자율 작업)
 - 2026-12-14 decision: 수용 기준은 단위 테스트(jsdom)로만 판단하고, 실제 브라우저의 커서 위치는 Playwright 증거로만 본다 — CI verify 작업에 브라우저가 없다 (by 자율 작업)
 - 2026-12-14 approved: intent and acceptance (5 items) by 자율 작업
+- 2026-12-14 수용 기준 5개와 실패하는 테스트 커밋(1bba1e1) → 5개 모두 이전 화면 코드에서 assertion 실패 확인(잘리지 않음, 커서·알림 없음) → red (human interventions: 0, none)
+- 2026-12-14 limitInput(문자소로 넣을 만큼만 넣기)·커서 지키기·"최대 500자" 안내·막힘 알림 구현, e2e/count-display.spec.ts 1200→500/375, 주제 문서·결정 기록 0003 → limit-notice 테스트가 `<output>`도 status 역할이라 알림을 못 집음(테스트 잘못) → 알림 쿼리를 output이 아닌 status로 좁힘 → npm run check 통과, Playwright 5개 통과(.pmaster/evidence/char-limit/20261214-203233-drive/screenshots) (human interventions: 0, none)
+- 2026-12-14 scripts/verify → NOT VERIFIED(이 worktree의 로컬 main이 6ee16f2로 뒤처져 T-002 squash 커밋의 count-display 항목을 새 항목으로 봄) → scripts/verify --all --base origin/main → VERIFIED (.pmaster/evidence/char-limit/20261214-113337) (human interventions: 0, none)
+- 2026-12-14 확인 못 함: 실제 맥 Safari·휴대폰 한글 입력기에서 500자 근처 조합(자모 남음, 글자 중복) — Playwright는 실제 입력기를 흉내 내지 못함. 붙여 넣기는 Playwright `insertText`로만 확인했고 실제 클립보드 붙여 넣기와 되돌리기(Ctrl+Z) 기록은 확인 못 함. 화면 읽기 프로그램으로 알림을 직접 들어 보지 못함(role=status는 단위 테스트로만 확인). 배포·운영 DB·결제 키는 이 기능에 필요 없음
+- 2026-12-14 생략(자율 작업 규칙): pmx-review, judge, scripts/land는 실행기의 검토자와 머지 관문이 대신함
+- 2026-12-14 self-correct: nothing due

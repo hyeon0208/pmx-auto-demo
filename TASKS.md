@@ -9,6 +9,7 @@
 ## Planned
 
 - [ ] T-004 원고지 매수: 1000자 이상 긴 글을 붙여 넣으면 200자 원고지 몇 장인지 보여 준다 -> skill: pmx-run -> verify: scripts/verify --all
+  - 막힘(blocked, 사람 결정 필요): T-003에서 입력을 500자로 제한했으므로(`docs/adr/0003-limit-500-graphemes.md`) 1000자 이상을 붙여 넣을 수 없다. 제한을 올릴지, 원고지 매수 기준을 500자 안으로 바꿀지 사람이 정한 뒤 시작한다. 자율 작업이 혼자 제한을 풀지 않는다
 
 - [ ] T-001 [docs] 제품 정책과 사용자 흐름 확정 -> verify: 사람이 `product/PRODUCT.md` 승인 -> commit: feat: 제품 정책
 - [ ] T-002 [docs] 첫 기능 기획(`pmx-plan`) -> depends: T-001 -> verify: 사람이 그 기능의 `acceptance.json` 승인 -> skill: pmx-plan -> commit: test: 첫 기능 수용 기준
@@ -16,9 +17,8 @@
 
 ## In Progress
 
-- [ ] T-003 글자 수 제한: 입력은 최대 500자까지만 받고, 넘으면 더 입력되지 않게 막는다 -> skill: pmx-run -> verify: scripts/verify --all -> feature: char-limit -> commit: feat(fe): 글자 수 제한
-
 ## Completed
 
+- [x] T-003 글자 수 제한: 입력은 최대 500자까지만 받고, 넘으면 더 입력되지 않게 막는다 -> skill: pmx-run -> verify: scripts/verify --all -> feature: char-limit -> commit: feat(fe): 글자 수 제한
 - [x] T-002 기본 표시 기준: 처음 화면에 공백 포함 글자 수와 공백 뺀 글자 수 중 무엇을 크게 보여 줄지 정해 바꾼다 -> skill: pmx-run -> verify: scripts/verify --all -> feature: count-display -> commit: feat(fe): 기본 표시 기준
 - [x] T-001 글자 수 세기: 입력한 글의 글자 수와 공백 뺀 글자 수를 보여 준다. 빈 입력과 이모지(👍는 1글자)도 맞게 센다 -> skill: pmx-run -> verify: scripts/verify --all -> feature: char-count -> commit: feat(fe): 글자 수 세기
