@@ -17,6 +17,7 @@ export const PERSPECTIVES = {
   security: "Security and data: secrets, personal data, permissions. Is any safety measure (guard, hooks, checks, CI, tests) weakened?",
   structure: "Structure and tests: tests that pass without checking anything, structure that will be hard to change.",
   ops: "Screens and operation: blank or error screens, logs, performance.",
+  together: "The tasks together (final check of the whole run): run the app and the tests on this commit. Do the changes conflict or break each other? Does something one task built stop working after another task?",
 };
 const CRITICAL = "goal not met; something that worked is broken; data loss; secret or personal data exposed; a safety measure weakened; different from what was asked; build or install fails";
 
