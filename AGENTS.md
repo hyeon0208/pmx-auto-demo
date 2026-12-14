@@ -1,0 +1,56 @@
+# Project Instructions
+
+## Sources of Truth
+
+Priority order: this document, the nearest package `AGENTS.md`, `product/PRODUCT.md`, `PLAN.md`, `TASKS.md`, the matching implementation reference, then the existing code. When rules conflict, do not implement; state the difference.
+
+`product/PRODUCT.md` is the source of product policy. `PLAN.md` records per-service technology, platform and deployment decisions. `docs/topics/` says how each part works now and `docs/adr/` why it was chosen; `docs/INDEX.md` lists them. Do not repeat product policy in code, instructions or task lists.
+
+## Change Rules
+
+* Change only what was asked, and do not revert existing staged or untracked changes.
+* Before adding a new library, cloud service or auth scheme, check that it is needed and its current version, then get the person's approval.
+* Check version-dependent work (frameworks, SDKs, cloud APIs) against Context7 or the official docs.
+* The JVM version is approved in `PLAN.md`. Keep the Gradle toolchain, Docker images and GitHub Actions Java version on that same JVM version.
+* Update `TASKS.md` when a task starts and when it ends.
+* When a person corrects you, fix the code right away and record it with `scripts/mistakes add --source user --rule "<their exact words>" --scope task|rule|candidate|style`. For `rule`, prepare the check patch and its proof with `pmx-correct`, and land it as a separate commit after the feature commit (the same outside pmx-run sessions).
+* Write code identifiers and API fields in English.
+* Write project documents (PRODUCT.md, intent, progress, TASKS, PLAN) in the `docsLanguage` of `workflow.config.json`.
+* Pick a skill from the `SKILLS.md` table and write it in `TASKS.md`. Only the entry skill `pmx-run` is on; the built-in stage skills are off, so read `.claude/skills/<name>/SKILL.md` and follow it instead of calling the Skill tool. If none fits, follow the general rules; when the same procedure comes up twice, make a new skill with `pmx-correct`.
+* Finish work and its verification one feature at a time. Propose a commit message for each item in the task list. Commit a finished batch only when commits are allowed (`git.autoCommit` in `workflow.config.json`; when it is false, give the person the commit commands `scripts/land` prints instead), as `feat(fe): <feature>` for frontend features, `feat(be): <feature>` for backend features and `feat: <change>` for design and shared project changes. When the person allows continuous implementation and commits up to a task number, verify and commit each batch in `TASKS.md` order before moving to the next.
+
+## Reference Code
+
+Before implementing, read `docs/reference-code/<area>/<stack>/**/[CONTEXT]_guidelines.md` for this project's stack (for example `backend/spring-boot`, `frontend/react-vite`) and use the same patterns. Do not read other stack folders. Do not use code from `[IGNORE]_deprecated.md` in new code. The reference is the source of conventions and code style. When you change a convention or style, always change the reference with it, and its `.ko.md` translation when there is one (`npm run check:docs` compares their structure). When a project finds a better pattern, leave a proposal for pmaster; the change is made in the pmaster source. Existing projects' references are never overwritten automatically.
+
+## Enforced Rules
+
+| Rule | Enforced by | Where |
+|---|---|---|
+| Do not commit secrets | gitleaks: pre-commit and pre-push git hooks and CI | `scripts/check-secrets`, `.githooks/`, `.github/workflows/ci.yml` |
+| Read a doc's whole file in the session before changing a file it requires (topic `paths`, the feature in progress, `PLAN.md`, `product/PRODUCT.md`); read it again after it changes or the conversation is compacted | PreToolUse/PostToolUse/SessionStart docs guard | `scripts/lib/docs-guard.mjs`, `.claude/settings.json` |
+| `docs/INDEX.md` matches the topics and decision records; their front matter has `description` ("Read when …") and topics have `paths` that match files; no `CLAUDE.md` imports a doc body | `npm run check:docs` | `scripts/lib/docs-index.mjs` |
+| Every skill in the `SKILLS.md` table has `.claude/skills/<name>/SKILL.md` | `npm run check:docs` | `scripts/check-docs.mjs` |
+| Git hooks are on | `scripts/doctor` checks `core.hooksPath` | `scripts/doctor` |
+| A translated document matches the English one in heading structure, updated date, and the number of code blocks, links and tables in each section | `npm run check:docs` | `scripts/check-docs.mjs` |
+| `scripts/verify` decides completion (only VERIFIED is done) | `scripts/verify`, CI job `verify` | `scripts/lib/verify/`, `.github/workflows/ci.yml` |
+| `acceptance.json` holds criteria only (no result fields such as `passes`; 3–10 items for a feature, 1–10 for a bug with the reproduction item first) | `scripts/verify` schema check | `scripts/lib/verify/acceptance.mjs` |
+| A new acceptance item gets a criteria-and-failing-test commit before the implementation commit | `scripts/verify` red check | `scripts/lib/verify/red.mjs` |
+| Do not reduce or skip tests compared with the default branch merge-base | `scripts/verify` test count comparison | `scripts/lib/verify/test-count.mjs` |
+| Framework versions in build files match the reference baseline (major.minor) | `scripts/verify` check `reference-versions` | `scripts/check-versions.mjs` |
+| Every `TASKS.md` item has a verify field | `scripts/verify` | `scripts/lib/verify/tasks.mjs` |
+| Do not stop before VERIFIED while a task is In Progress | Claude Code Stop hook (allows the stop while the plan waits for approval, and after blocking `maxIterations` times and records it in progress.md) | `.claude/settings.json`, `scripts/lib/stop-hook.mjs` |
+| Do not change the `verify` command of an approved acceptance item or delete the item (person's approval) | `scripts/verify` | `scripts/lib/verify/red.mjs` |
+| When the same failure repeats `maxSameFailure` times, stop and record the assumptions and attempts in progress.md | `scripts/verify` (STOP output, `.pmaster/state/attempts.json`), Stop hook | `scripts/lib/verify/main.mjs` |
+| Do not delete test assertions or add empty checks | `scripts/audit-run` (run by land and judge) | `scripts/lib/audit/` |
+| The completion verdict is given again by a judge agent, not the author, with the base branch's checks | `judge` agent | `.claude/agents/judge.md` |
+| Commits and landing on main happen only after VERIFIED and a passing audit-run, from a feature branch | `scripts/land` | `scripts/lib/land.mjs` |
+| A failure repeated across different tasks, and a rule a person stated, become a check or a guidance line; the prevention change is a commit separate from the feature commit | `scripts/verify` records to `.pmaster/mistakes.jsonl`, `scripts/mistakes due`, `pmx-correct` in pmx-run section 6 | `scripts/lib/mistakes.mjs`, `.claude/skills/pmx-correct/SKILL.md` |
+| A new check goes in only if it passes on the base commit, passes with only the reproduction input, and fails with both together | `scripts/prove-check` (proof.md, proof.json) | `scripts/lib/prove-check.mjs` |
+| The agent does not change protected paths (`.claude/`, `.github/`, `.githooks/`, top-level `scripts/` and `scripts/lib/`, `workflow.*.json`, `.pmaster/state/`, check configs). The agent writes new criteria in `acceptance.json`; verify blocks changing or deleting approved items | PreToolUse guard (helper, including `git apply`, `git am` and `patch` of patches that change protected paths), CODEOWNERS and CI (enforcing) | `scripts/lib/guard.mjs` |
+| With `git.autoCommit` / `git.autoPush` false (the default), the agent does not commit, push or open pull requests; a force push to main or dev is refused | guard, `.githooks/pre-push` | `scripts/lib/guard.mjs`, `scripts/lib/git-config.mjs`, `.githooks/pre-push` |
+| No direct push to or deletion of main or dev, no merge, force push, `--no-verify`, `core.hooksPath` or alias changes, deploy commands, or committing `.env` | guard, `.githooks/pre-push` and `pre-commit`, branch protection | `scripts/lib/guard.mjs`, `.githooks/` |
+
+## Verification and Report
+
+Run the smallest verification that covers the change, and never write that a verification passed when it was not run. Before ending work, run `scripts/verify` (`--root <path>` for another project folder), and do not report done unless it says VERIFIED. Report INCONCLUSIVE to a person with the `scripts/doctor` output. Feature, bug and refactoring tasks follow the `.claude/skills/pmx-run` procedure (order by task type, judge agent, `scripts/land`), and evidence collection follows the order in `.claude/skills/verify` (criteria-and-failing-test commit → implementation commit, evidence collection, `progress.md` record). The judge agent procedure is in `.claude/agents/judge.md` (other agents run the same procedure in a separate session a person names). A completion report states briefly the change, files, verification, documents and MCP consulted, and remaining risks.

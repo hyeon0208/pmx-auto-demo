@@ -1,0 +1,120 @@
+---
+name: pmx-run
+description: The entry point for any change to this project. Use when asked to build or change a feature, only plan or spec one without code, fix a bug, refactor, or continue a TASKS.md item ("기능 구현", "기획만", "기능 정의", "버그 고쳐", "리팩터링", "이 작업 진행해"). Load it first, before searching or reading code for such a request, even when the code may not exist yet. Picks the procedure for the task type, reads the built-in stage skills by path (planning, design, TDD, backend, frontend, infra, review, verify), gets an independent judge verdict, and lands the change per workflow.config.json. Not for questions or explanations that change no files.
+---
+
+# pmx-run
+
+Built-in stage skills are off (`disable-model-invocation: true`), so the Skill tool refuses them: to run one, Read `.claude/skills/<name>/SKILL.md` and follow it. A person may also start one with `/<name>`.
+
+Machines decide when work is done: `scripts/verify` (verdict), `scripts/audit-run` (cheat check) and the `judge` agent (independent rerun). You never declare VERIFIED yourself and never loosen a check, criterion or config to get there.
+
+## 0. Read the setup
+
+- `workflow.config.json`: `git` (`mode` fast | team | custom, `mergeInto` main | dev, `needPR`, `autoCommit`, `autoPush`; no block = fast), `stack`, `design`, `maxIterations`, `maxSameFailure`, `selfCorrect`. Meanings: `docs/configuration.md`.
+- `git.autoCommit` false (the default): you never commit; you show the commit messages and commands and a person runs them. `git.autoPush` false: you never push or open a pull request. The guard blocks both. Nobody but a person merges into `main` or `dev`.
+- Task type: feature, bug or refactor. Take it from the request; if it is not clear, ask once.
+- Approval points (ask a person, record each one in progress.md, see 8):
+
+  | When | Needs a person |
+  |---|---|
+  | intent and acceptance criteria | always |
+  | plan of a large change | yes |
+  | design (feature work only) | yes |
+  | a hard-to-reverse decision: data model or migration, payments or auth, an outside API contract, a new library or cost | yes, each one, before you build on it |
+  | commits | when `git.autoCommit` is false: a person runs the commit commands `scripts/land` prints |
+  | pushing the feature branch and opening its pull request | when `git.autoPush` is false: a person runs the printed command |
+  | merging into `git.mergeInto` | always: a person runs the printed merge command, or merges the pull request (`git.needPR`) |
+  | deploy, data deletion, outside messages | always (the guard blocks deploy commands) |
+  | removing tests or changing/removing an approved acceptance item | always (verify fails until a person approves in review) |
+
+## 1. Branch and task
+
+- Never work on `main` or `dev`. Every task gets a feature branch, in every mode. From the base (`git.mergeInto`): `git switch -c feat/<task-number>-<name>`.
+- Branch from the base itself, never from another feature branch: a stacked pull request merged out of order drops the change above it. If a failure outside your task blocks your pull request's CI, fix it as a separate task on this same branch (see 7).
+- Move the task to `## In Progress` in `TASKS.md` with `-> feature: <slug>` and `-> commit: <message>`. While it is there the Stop hook runs verify before you can stop.
+- Read the docs this task needs before changing anything, with the Read tool on the whole file, and show the person one line listing them (`읽은 문서: …` in `docsLanguage`): the feature's `intent.md`, `acceptance.json` and `progress.md`; the topics in `docs/INDEX.md` whose `paths` cover the code you will change; `PLAN.md` when you choose technology or change `infra/`, compose or dependency files; `product/PRODUCT.md` when planning. The docs guard hook blocks a change until its required docs are read in this session, and again after a doc changes or the conversation is compacted. Decision records (`docs/adr/`) are read when you need the why or change a decision; they are never required.
+
+## Split work and open sessions
+
+When the approved plan (`implementation.md`, or the person's request) leaves two or more tasks:
+
+1. Write each task in `TASKS.md` with `-> depends:` and `-> files:` (the folders and files it changes, comma-separated).
+2. Run `scripts/pmx-session plan <task...>`. Tasks in one round have no depends between them, no overlapping files (`TASKS.md` and `CHANGELOG.md` do not count) and different features (one feature shares one `acceptance.json`); a task that needs one neither listed nor done waits. A `files` entry that is not a plain relative path counts as overlapping everything. Show the rounds and reasons with your recommendation and ask the person: parallel (a worktree per task of the round) or one after another. Never run in parallel what it keeps apart.
+3. One after another: do the tasks here, in order, each on its own branch (section 1).
+4. Parallel: `scripts/pmx-session open <task>` for each task of the round. It makes `../<project>-<task>` on `feat/<task>-<feature>` from `git.mergeInto`, prepares node_modules, moves the feature's uncommitted plan folder there, writes `.pmaster/handoff.md` (task, folder, documents to read first) and starts `claude` with one short prompt in a new tmux, Herdr or cmux session. The new session keeps the person's permission settings: never add permission flags or settings. With `sessions.newTerminal` false or an unknown terminal it prints the command: give it to the person. Windows stay open when claude ends unless `sessions.closeWhenDone` is true. Do not work on those tasks here. A later round starts once the person has merged what it depends on into `git.mergeInto`.
+5. When the person says the sessions are done, run `scripts/pmx-session results` here and show every task's commit commands together in one message (section 7), with the merge order it prints. Without `git.needPR` the merges run in this folder in that order (uncommitted `TASKS.md` set aside, first branch merged, each next one rebased in its folder and verified again before its merge), not with land's merge command, which fails in a session folder and for the second branch. A task with no result is still running: say so, do not guess.
+
+Judging, searching and cross review need only a result: use the Agent tool, not a new session.
+
+## 2. Procedure by type
+
+`<skill>` below means: Read `.claude/skills/<skill>/SKILL.md` and follow it.
+
+**Planning only** (the person wants a plan, spec or acceptance criteria and no code)
+1. `pmx-plan`, then stop and report the files. No branch work beyond the plan files, no tests, no code.
+
+**Feature**
+1. If `product/features/<slug>/acceptance.json` is not there or not approved, run `pmx-plan` (interview, grilling, restating, intent check, one-page approval, and `implementation.md` for a large change). Code outside `product/` is blocked until the approval is recorded.
+2. Design gate: if the change touches a screen and `design` is not `none`, run `design-sync` and get the design approved.
+3. Write tests that fail now against the approved criteria (`pmx-tdd`: the acceptance items are the outer loop). Red before any implementation (verify checks it): with `git.autoCommit` true commit both, `test: <feature> acceptance criteria`; with false run `scripts/verify` and see the new items fail (verify records that run in `.pmaster/state/red.json`). Tests edited after that run must still fail without the implementation (verify reruns them that way).
+4. Before shaping new modules or interfaces, read `pmx-architecture`. Then `be-feat` for backend changes, `fe-feat` for screens, `infra-check` if `infra/` changes, each in `pmx-tdd` red-green-refactor steps. Each stage passes its own check before the next starts.
+
+**Bug**
+1. Add a reproduction item: to the feature's existing `acceptance.json`, or a new `product/features/<bug-slug>/acceptance.json` with `"kind": "bug"` (1 item is allowed), approved by a person like any criteria; record it as `- <date> approved: acceptance (bug, <n> items) by <person>` in that feature's progress.md. Its test must fail now. Red first, as in Feature 3 (commit it, or with `git.autoCommit` false see it fail in `scripts/verify`).
+2. Fix, with the stage skill for the area, in `pmx-tdd` steps.
+
+**Refactor**
+- No new acceptance items. Existing tests and acceptance items must pass unchanged, and the test count must not drop (verify fails if it does). Do not edit tests to make them pass. Read `pmx-architecture` for the target shape.
+
+**Every type**: when `scripts/verify` first says VERIFIED, run `pmx-review` on the change before the judge (section 5), fix what it finds that is real, and run verify again.
+
+## 3. Loop until VERIFIED
+
+- Run `scripts/verify` (add `--root <path>` for another project folder). Fix what it reports and run it again.
+- Write one progress.md line per iteration (format in `.claude/skills/verify/SKILL.md`).
+- When the same failure comes back, doubt your premises before trying another fix: write down what you assumed and check each assumption.
+- verify records each failure in the mistake log by itself and prints `mistake m-… recorded`. After you fix it, add why it happened: `scripts/mistakes note <id> --cause "<one line>"`.
+- If verify prints `STOP same-failure limit`, or the Stop hook stops blocking after `maxIterations`: stop. Add to progress.md what you assumed (premises) and what you tried, then ask a person. Do not change the check, the criteria or the config to get past it. Do not run pmx-correct on a STOP.
+- INCONCLUSIVE: run `scripts/doctor` and report its output. Do not install or reconfigure tools unless asked.
+
+## 4. Finish the change
+
+1. With VERIFIED: move the task to `## Completed` in `TASKS.md`.
+2. Docs: if behavior a user or contributor sees changed, update `README.md`, `README.ko.md`, `README.zh.md` (and `docs/how-it-works*.md` when it describes the change) together. `npm run check:docs` checks they stay in step.
+   - Project docs, before landing: if policy, data or a flow changed, update the topic doc in `docs/topics/` (keep its mermaid diagram current, front matter `description` and `paths` per `docs/topics/README.md`). Move the intent's decisions section and its ⚠ hard-to-reverse decisions into new records in `docs/adr/` (one per decision, never edit an accepted one: write a new record and mark the old `Superseded by NNNN`). If a technology choice changed, change its row in `PLAN.md` and link the record. `docs/INDEX.md` is rebuilt by the hook (or `npm run docs:index`); `npm run check:docs` fails when it is stale.
+3. `git.autoCommit` true: stage exactly the files of this change (`git add <files>`) and commit with the task's commit message (`git commit`, not `scripts/land`: land pushes or opens the pull request before the judge runs). A correction a person already applied (section "When a person corrects you") is not part of this commit. `git.autoCommit` false: commit nothing; the judge looks at the working tree.
+
+## 5. Independent verdict
+
+- Call the Agent tool with `subagent_type: judge` and pass: the repository path, the commit SHA (or "the working tree" when `git.autoCommit` is false), and the base ref (`git.mergeInto`). Do not pass your own conclusions or evidence.
+- NOT VERIFIED: record each failing signature the judge reports, `scripts/mistakes add --origin judge --class "<signature>" --task <root>#<task id> --root <root>` (the task is already Completed, so name it; a failure verify already recorded for the task is not added twice). Then move the task back to In Progress, fix, and repeat from 3. A judge failure you cannot reproduce is still a failure until you find why.
+- Changed protected paths in the judge's report go into the PR or report as "needs human review".
+
+## 6. Self-correct
+
+- If `.claude/skills/pmx-correct/SKILL.md` exists, Read it and follow it now (it writes `self-correct: nothing due` when there is nothing to do). Otherwise add `- <date> self-correct: skipped (pmx-correct not installed)` to progress.md.
+- `git.autoCommit` true: commit the progress.md lines this section wrote: with the `chore(correct): …` commit when there is one, otherwise `git commit -m "chore: <feature> progress" <progress.md>`. `scripts/land` refuses a dirty tree. `git.autoCommit` false: leave them in the working tree; `scripts/land` puts them in the commands it prints.
+- If it made a correction, call the judge again (as in 5) before landing.
+
+## 7. Land
+
+- `scripts/land` reruns verify and audit-run and stops if either fails. It never merges into `main` or `dev`.
+  - `git.autoCommit` false: it commits nothing and prints the commands for a person: the `test:` commit with the criteria and tests (first, alone, so CI's red check passes), the change commit with the task's message, then the merge (`git switch <mergeInto> && git merge --ff-only <branch>`) or, with `git.needPR`, the push and `gh pr create` with the results as the body. Show them to the person in the final message, all tasks' commands together when several ran in parallel.
+  - `git.autoCommit` true: it refuses anything unstaged, commits the staged change (with nothing staged it lands HEAD), then: with `git.needPR` and `git.autoPush` it pushes the branch and opens the pull request to `git.mergeInto`; otherwise it prints the push, pull request or merge command for a person.
+- A pull request is done when its CI passes, not when it opens (when a person opened it, ask them to tell you, then wait the same way). Wait: `gh pr checks <url> --watch` (add `--required` when the repository has required checks). Right after the pull request opens, gh may say "no checks reported" and exit non-zero: wait a little and run it again; that is not a failure.
+  - Passed: ask the person to merge (that is the landing approval).
+  - Failed: read the failing log (`gh run view <run-id> --log-failed`) and find the cause before you change anything. Caused by this task: move it back to In Progress and repeat from 3, then land again (the same pull request updates). Outside this task (an existing flaky test, for example): propose a separate bug task to the person, with the cause you measured. On approval, move the current task to Completed, put the new one In Progress with its own `product/features/<bug-slug>/` and red commit on this same branch, and go from 2. Its criteria approval is one more approval.
+  - A check that failed and then passed on a rerun has not passed. Do not rerun jobs to get a green result.
+- Never run `git merge`, `gh pr merge`, a push to main/dev, or `--no-verify`, nor `git commit`/`git push`/`gh pr create` when `git.autoCommit`/`git.autoPush` is false. The guard blocks them; do not look for another way.
+
+## When a person corrects you
+
+- Fix the code now, then record the correction in their words: `scripts/mistakes add --source user --rule "<what they said>" --scope task|rule|candidate|style --root <root>`. `task`: only for this task. `rule`: to keep from now on. `candidate`: might be a rule. `style`: a code style point.
+- `rule`: follow `.claude/skills/pmx-correct/SKILL.md` now to prepare the patch and proof in `.pmaster/corrections/<id>/`; it is applied and committed in section 6, after the feature commit.
+- `candidate` or `style`: ask once in the report, "규칙으로 만들까요?" or "레퍼런스 코드에 반영(수정 또는 추가)할까요?". On approval change `docs/reference-code` (and prepare a lint patch when lint can enforce it).
+
+## 8. Report
+
+- progress.md: one line per human approval, `- <date> approval: <what was approved>`, so the count can be checked (intent + the merge into `git.mergeInto` = 2; the commits and pushes a person runs from land's commands are part of that merge, not extra approvals; one more for the design of a screen feature; one more for each hard-to-reverse decision; one more for the criteria of each separate task a CI failure needed).
+- Final message: what changed and where, verify verdict and evidence path, judge verdict, how it landed (the commands for the person, commit, or PR URL), what you could not check, remaining risks, and self-correct: what was resolved, and any patch waiting for `! git apply` with its command.

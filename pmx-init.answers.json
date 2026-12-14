@@ -1,0 +1,15 @@
+{
+  "name": "pmx-auto-demo",
+  "docsLanguage": "ko",
+  "gitMode": "custom",
+  "mergeInto": "main",
+  "needPR": true,
+  "autoCommit": true,
+  "autoPush": false,
+  "backend": "none",
+  "frontend": "react-vite",
+  "design": "none",
+  "infra": "none",
+  "autoApply": false,
+  "githubOwner": "hyeon0208"
+}

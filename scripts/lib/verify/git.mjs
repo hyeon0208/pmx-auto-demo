@@ -1,0 +1,81 @@
+// Git helpers: comparison base, changed files, files at a commit.
+import { spawnSync } from "node:child_process";
+import path from "node:path";
+
+export function git(cwd, args) {
+  const r = spawnSync("git", args, { cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  return { ok: r.status === 0, out: (r.stdout ?? "").trim(), err: (r.stderr ?? "").trim() };
+}
+
+const exists = (cwd, ref) => git(cwd, ["rev-parse", "--verify", "-q", `${ref}^{commit}`]).ok;
+
+// Base = merge-base with the default branch, the same rule locally and in CI.
+// PR CI compares with the PR's target branch; elsewhere the local default branch, else its remote copy.
+// With git.mergeInto dev, feature branches are cut from dev, so dev is tried first (falls back to the default branch).
+export function resolveBase(cwd, mergeInto = "main") {
+  const candidates = [];
+  if (process.env.GITHUB_BASE_REF) candidates.push(`origin/${process.env.GITHUB_BASE_REF}`);
+  if (mergeInto === "dev") candidates.push("dev", "origin/dev");
+  const originHead = git(cwd, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]);
+  const name = originHead.ok ? originHead.out.replace(/^origin\//, "") : "main";
+  candidates.push(name, `origin/${name}`);
+  const head = git(cwd, ["rev-parse", "HEAD"]).out;
+  for (const ref of candidates) {
+    if (!exists(cwd, ref)) continue;
+    const mb = git(cwd, ["merge-base", ref, "HEAD"]);
+    if (mb.ok) return { base: ref, mergeBase: mb.out, head };
+  }
+  return { base: null, mergeBase: head, head };
+}
+
+// Paths from git with -z: never quoted, so non-ASCII names (core.quotePath) come back as they are.
+const names = (out) => out.split("\0").filter(Boolean);
+
+// Files changed since the merge-base, including uncommitted and untracked ones, relative to the git top level.
+export function changedFiles(top, mergeBase) {
+  const diff = git(top, ["diff", "--name-only", "-z", mergeBase]).out;
+  const untracked = git(top, ["ls-files", "--others", "--exclude-standard", "-z"]).out;
+  return [...new Set([...names(diff), ...names(untracked)])];
+}
+
+export function filesAt(top, commit, dir) {
+  const r = git(top, ["ls-tree", "-r", "--name-only", "-z", commit, "--", dir || "."]);
+  return r.ok ? names(r.out) : [];
+}
+
+export function showAt(top, commit, file) {
+  const r = git(top, ["show", `${commit}:${file}`]);
+  return r.ok ? r.out : null;
+}
+
+export function toTop(rootRel, p) {
+  return rootRel ? path.posix.join(rootRel, p) : p;
+}
+
+const patchId = (cwd, diff) => {
+  const r = spawnSync("git", ["patch-id", "--verbatim"], { cwd, input: diff, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  return (r.stdout ?? "").trim().split(/\s+/)[0] || null;
+};
+
+// autonomous-work: a change that exactly undoes one commit already on the base (git revert of a merge, nothing else),
+// committed and with a clean working tree. Returns that commit's sha, else null. Test count and removed assertions
+// let such a revert through so a person can undo a bad merge; the autonomous merge itself never merges a revert.
+// --verbatim: whitespace counts (an indentation change in Python or YAML is not part of an exact revert).
+// Only a person's run: inside a Claude Code session (CLAUDECODE=1, also the autonomous runner started from its hook)
+// a revert that removes tests fails as before.
+export const revertExceptionAllowed = (env = process.env) => env.CLAUDECODE !== "1";
+
+export function exactRevertOf(top, mergeBase, depth = 200) {
+  if (git(top, ["status", "--porcelain"]).out) return null;
+  const mine = git(top, ["diff", "--binary", mergeBase, "HEAD"]).out;
+  if (!mine) return null;
+  const id = patchId(top, `${mine}\n`);
+  if (!id) return null;
+  const commits = git(top, ["rev-list", "--first-parent", `--max-count=${depth}`, mergeBase]).out.split("\n").filter(Boolean);
+  for (const c of commits) {
+    const parent = git(top, ["rev-parse", "-q", "--verify", `${c}^1`]);
+    if (!parent.ok) continue;
+    if (patchId(top, `${git(top, ["diff", "--binary", c, parent.out]).out}\n`) === id) return c;
+  }
+  return null;
+}

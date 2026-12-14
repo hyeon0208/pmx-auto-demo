@@ -1,0 +1,162 @@
+#!/usr/bin/env node
+// Compares each translation <name>.<lang>.md with its English base <name>.md:
+// same heading levels in the same order, the same number of code blocks, links and tables in each section, and an
+// `<!-- updated: YYYY-MM-DD -->` date not older than the base.
+// Also: every skill named in the SKILLS.md table has .claude/skills/<name>/SKILL.md, and every path on a
+// `- Example:` (or `- 본보기:`) line of docs/reference-code/**/*.md exists (pmx-adopt: references point at existing code).
+// Every docs/reference-code/**/<name>.md is a base too, so its <name>.ko.md is compared the same way.
+// docs-guard: docs/topics and docs/adr front matter, docs/INDEX.md up to date, and no CLAUDE.md importing doc bodies
+// (scripts/lib/docs-index.mjs).
+// Usage: node scripts/check-docs.mjs [root]
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import path from "node:path";
+import { docErrors } from "./lib/docs-index.mjs";
+
+const root = path.resolve(process.argv[2] ?? path.join(import.meta.dirname, ".."));
+const BASES = ["README.md", "docs/how-it-works.md"];
+const LANG = /^[a-z]{2}(-[A-Z]{2})?$/;
+
+function headings(text) {
+  const out = [];
+  let fenced = false;
+  for (const line of text.split("\n")) {
+    if (/^(```|~~~)/.test(line)) fenced = !fenced;
+    const m = !fenced && /^(#{1,6})\s+(.*)$/.exec(line);
+    if (m) out.push({ level: m[1].length, text: line.trim() });
+  }
+  return out;
+}
+
+// Per section (index 0 = before the first heading): fenced code blocks, links ([..](..) and ![..](..), not inside
+// code) and tables (a run of lines starting with "|"). A translation keeps the base's numbers in each section.
+function sections(text) {
+  const out = [{ code: 0, link: 0, table: 0 }];
+  let fenced = false, inTable = false;
+  for (const line of text.split("\n")) {
+    const cur = out.at(-1);
+    if (/^(```|~~~)/.test(line)) {
+      if (!fenced) cur.code++;
+      fenced = !fenced;
+      inTable = false;
+      continue;
+    }
+    if (fenced) continue;
+    if (/^#{1,6}\s+/.test(line)) {
+      out.push({ code: 0, link: 0, table: 0 });
+      inTable = false;
+      continue;
+    }
+    const table = /^\s*\|/.test(line);
+    if (table && !inTable) cur.table++;
+    inTable = table;
+    cur.link += (line.replace(/`[^`]*`/g, "").match(/!?\[[^\]]*\]\([^)]*\)/g) ?? []).length;
+  }
+  return out;
+}
+
+const KINDS = { code: ["code block", "code blocks"], link: ["link", "links"], table: ["table", "tables"] };
+const many = (n, kind) => `${n} ${KINDS[kind][n === 1 ? 0 : 1]}`;
+
+const updated = (text) => /<!--\s*updated:\s*(\d{4}-\d{2}-\d{2})\s*-->/.exec(text)?.[1];
+
+const refRoot = path.join(root, "docs", "reference-code");
+const mdFiles = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
+  e.isDirectory() ? mdFiles(path.join(dir, e.name)) : e.name.endsWith(".md") ? [path.join(dir, e.name)] : []);
+const refFiles = existsSync(refRoot) ? mdFiles(refRoot) : [];
+const refBases = refFiles.map((f) => path.relative(root, f)).filter((f) => !/\.[^./]+\.md$/.test(f));
+
+const errors = [];
+for (const base of [...BASES, ...refBases]) {
+  const basePath = path.join(root, base);
+  if (!existsSync(basePath)) continue;
+  const dir = path.dirname(basePath);
+  const stem = path.basename(base, ".md");
+  const baseText = readFileSync(basePath, "utf8");
+  const baseHeads = headings(baseText);
+  const baseSections = sections(baseText);
+  const baseDate = updated(baseText);
+  const fix = `Make its headings match ${base} (same levels, same order), then set its <!-- updated: YYYY-MM-DD --> line.`;
+
+  for (const file of readdirSync(dir)) {
+    const m = new RegExp(`^${stem.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\.([^.]+)\\.md$`).exec(file);
+    if (!m || !LANG.test(m[1])) continue;
+    const rel = path.relative(root, path.join(dir, file));
+    const text = readFileSync(path.join(dir, file), "utf8");
+    const heads = headings(text);
+    const n = Math.max(heads.length, baseHeads.length);
+    let sameHeadings = true;
+    for (let i = 0; i < n; i++) {
+      const a = baseHeads[i], b = heads[i];
+      if (a?.level === b?.level) continue;
+      const got = b ? `"${b.text}" (level ${b.level})` : "missing";
+      const want = a ? `level ${a.level} like "${a.text}"` : "no heading";
+      errors.push(`${rel}: heading ${i + 1} is ${got} but ${base} has ${want}. ${fix}`);
+      sameHeadings = false;
+      break;
+    }
+    // Section counts are compared only when the headings line up; otherwise the heading error says what to fix.
+    if (sameHeadings) {
+      const mine = sections(text);
+      baseSections.forEach((want, i) => {
+        const where = i === 0 ? "the part before the first heading" : `section "${heads[i - 1].text}"`;
+        for (const kind of Object.keys(KINDS)) {
+          if (mine[i][kind] === want[kind]) continue;
+          errors.push(`${rel}: ${where} has ${many(mine[i][kind], kind)} but ${base} has ${want[kind]}. Translate the same ${KINDS[kind][1]} as ${base} in that section, then set its <!-- updated: YYYY-MM-DD --> line.`);
+        }
+      });
+    }
+    const date = updated(text);
+    if (!date) errors.push(`${rel}: no <!-- updated: YYYY-MM-DD --> line. Add it under the title.`);
+    else if (baseDate && date < baseDate)
+      errors.push(`${rel}: updated ${date} is older than ${base} (${baseDate}). Bring the translation up to date, then set the date.`);
+  }
+}
+
+const skillsPath = path.join(root, "SKILLS.md");
+if (existsSync(skillsPath)) {
+  for (const line of readFileSync(skillsPath, "utf8").split("\n")) {
+    const cells = line.split("|").slice(1, -1);
+    if (cells.length < 2) continue;
+    for (const m of cells.at(-1).matchAll(/`([a-z0-9-]+)`/g)) {
+      if (!existsSync(path.join(root, ".claude", "skills", m[1], "SKILL.md")))
+        errors.push(`SKILLS.md: skill ${m[1]} has no .claude/skills/${m[1]}/SKILL.md. Add the skill or remove its row.`);
+    }
+    // skill-chain: a row with a GitHub source is an imported skill. Its SKILL.md names the pinned source, the license
+    // and that pmaster modified it, and THIRD_PARTY_NOTICES.md carries that repository's notice.
+    const src = /https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\S*/.exec(cells.slice(0, -1).join("|"));
+    const name = /`([a-z0-9-]+)`/.exec(cells.at(-1))?.[1];
+    if (!src || !name) continue;
+    const url = src[0];
+    if (!/\/tree\/[0-9a-f]{40}\//.test(url)) errors.push(`SKILLS.md: skill ${name} source ${url} has no 40-character commit (…/tree/<sha>/…). Pin the commit the skill was taken from.`);
+    const file = path.join(root, ".claude", "skills", name, "SKILL.md");
+    if (existsSync(file)) {
+      const text = readFileSync(file, "utf8");
+      if (!text.includes(`Source: ${url}`)) errors.push(`.claude/skills/${name}/SKILL.md: no "Source: ${url}" line. Add the source line under the title.`);
+      if (!/^Source: .*\bLicense: \S/m.test(text)) errors.push(`.claude/skills/${name}/SKILL.md: the source line has no "License: <name>". Add the license.`);
+      if (!/^Source: .*\bModified for pmaster: \S/m.test(text)) errors.push(`.claude/skills/${name}/SKILL.md: the source line has no "Modified for pmaster: <summary>". Say what was changed.`);
+    }
+    const notices = path.join(root, "THIRD_PARTY_NOTICES.md");
+    if (!existsSync(notices) || !readFileSync(notices, "utf8").includes(src[1]))
+      errors.push(`THIRD_PARTY_NOTICES.md: no notice for ${src[1]} (skill ${name}). Add its copyright line and license text.`);
+  }
+}
+
+{
+  for (const file of refFiles) {
+    const rel = path.relative(root, file);
+    for (const line of readFileSync(file, "utf8").split("\n")) {
+      if (!/^\s*- (Example|본보기):/.test(line)) continue;
+      for (const m of line.matchAll(/`([^`]+)`/g)) {
+        if (m[1].startsWith("/") || /(^|\/)\.\.(\/|$)/.test(m[1]))
+          errors.push(`${rel}: example ${m[1]} must be a path inside the project, relative to its root.`);
+        else if (!existsSync(path.join(root, m[1])))
+          errors.push(`${rel}: example ${m[1]} does not exist. The code moved or was removed; Fix the reference to point at the current file.`);
+      }
+    }
+  }
+}
+
+errors.push(...docErrors(root));
+
+for (const e of errors) console.error(e);
+process.exit(errors.length ? 1 : 0);

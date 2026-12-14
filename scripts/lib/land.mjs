@@ -1,0 +1,275 @@
+// Lands a verified change according to the "git" block of workflow.config.json (git-modes; agent-flow AF2):
+// - Always on a feature branch. scripts/verify must be VERIFIED and scripts/audit-run must pass first.
+// - git.autoCommit false (default): commits nothing. Prints the commands a person runs: a test commit with the criteria
+//   and tests (so CI's red check sees them fail first), the change commit, then the merge or the pull request.
+// - git.autoCommit true: commits the staged change on the feature branch. With git.needPR and git.autoPush it pushes the
+//   branch and opens a pull request to git.mergeInto; otherwise it prints the push or merge command.
+// - Merging into main or dev is never done here: a person runs the printed command or merges the pull request.
+// Usage: scripts/land [--root <path>] [--message <msg>]
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
+import { gitConfig } from "./git-config.mjs";
+import { isCriteria, isTestSide } from "./verify/red.mjs";
+import { inProgress, readTasks } from "./verify/tasks.mjs";
+
+const SCRIPTS = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
+const PROTECTED_BRANCHES = new Set(["main", "dev"]);
+
+function run(cmd, args, cwd, env = process.env) {
+  const r = spawnSync(cmd, args, { cwd, encoding: "utf8", env, maxBuffer: 64 * 1024 * 1024 });
+  return { ok: r.status === 0, code: r.status, out: (r.stdout ?? "").trim(), err: (r.stderr ?? "").trim() };
+}
+const git = (cwd, ...args) => run("git", args, cwd);
+
+function readConfig(root) {
+  try {
+    return JSON.parse(readFileSync(path.join(root, "workflow.config.json"), "utf8"));
+  } catch {
+    return {};
+  }
+}
+
+// The commit message: --message, else the commit: field of the In Progress task,
+// else of the one task line this change stages into TASKS.md (pmx-run moves the task to Completed before landing).
+const COMMIT_FIELD = /->\s*commit:\s*(.*?)\s*(?:->|$)/;
+function commitMessage(root, given) {
+  if (given) return given;
+  if (!existsSync(path.join(root, "TASKS.md"))) return null;
+  const line = readFileSync(path.join(root, "TASKS.md"), "utf8").split("\n");
+  const task = inProgress(readTasks(root))[0];
+  if (task) return line.find((l) => l.includes(task.id) && COMMIT_FIELD.test(l))?.match(COMMIT_FIELD)?.[1] || null;
+  const added = git(root, "diff", "--cached", "-U0", "--", "TASKS.md").out.split("\n")
+    .filter((l) => l.startsWith("+") && !l.startsWith("+++") && COMMIT_FIELD.test(l));
+  return added.length === 1 ? added[0].match(COMMIT_FIELD)[1] || null : null;
+}
+
+function prBody(result, audit, evidence, landed) {
+  const rows = (result.acceptance ?? []).map((a) => `| ${a.feature}/${a.id} | ${a.status} |`);
+  const checks = (result.checks ?? []).map((c) => `| ${c.name} | ${c.status} |`);
+  return [
+    landed ? `verify: **${result.verdict}** (base ${result.base}, commit ${String(landed).slice(0, 7)}; verify ran on its staged tree)` : `verify: **${result.verdict}** (base ${result.base}; verify ran on the working tree before it was committed)`,
+    "",
+    "### Acceptance",
+    rows.length ? ["| item | status |", "|---|---|", ...rows].join("\n") : "no acceptance items",
+    "",
+    "### Checks",
+    checks.length ? ["| check | status |", "|---|---|", ...checks].join("\n") : "none",
+    "",
+    `tests ${result.testCount?.base ?? "?"} -> ${result.testCount?.current ?? "?"}`,
+    "",
+    `Evidence: ${evidence ?? "none"} (result.json and check logs; CI uploads its own run as the verify-evidence artifact)`,
+    "",
+    "### audit-run",
+    "```",
+    audit.trim(),
+    "```",
+    "",
+    "Merge is left to a person. Protected paths listed above need CODEOWNERS review.",
+  ].join("\n");
+}
+
+// Untracked files block land. Hiding local-only output is a one-time step for a person: the guard keeps the agent out of
+// .git/info/ so it cannot hide files from the checks (fewer-interventions F6). Paths come from git with -z (no quoting or
+// escapes); --untracked-files=normal names a wholly untracked folder once and a new file in a tracked folder exactly, so
+// a tracked folder is never hidden. Patterns are anchored at the top (/) and shell-quoted.
+const shq = (s) => `'${s.replace(/'/g, "'\\''")}'`;
+export function untrackedPaths(root) {
+  const r = spawnSync("git", ["status", "--porcelain=v1", "-z", "--untracked-files=normal", "--", "."], { cwd: root, encoding: "utf8" });
+  return (r.stdout ?? "").split("\0").filter((e) => e.startsWith("?? ")).map((e) => e.slice(3)).sort();
+}
+// absolute: false gives the path relative to root (pmx-init --adopt keeps its preview free of absolute paths).
+export function excludeHint(root, paths = untrackedPaths(root), { absolute = true } = {}) {
+  if (!paths.length) return [];
+  const file = git(root, "rev-parse", ...(absolute ? ["--path-format=absolute"] : []), "--git-path", "info/exclude").out;
+  return ["If these are local-only files that should never be committed, a person runs once:", `  ! printf '%s\\n' ${paths.map((p) => shq(`/${p}`)).join(" ")} >> ${shq(file)}`];
+}
+
+export function land(argv, env = process.env) {
+  let values;
+  try {
+    ({ values } = parseArgs({ args: argv, options: { root: { type: "string" }, message: { type: "string" } } }));
+  } catch (e) {
+    const removed = /--to-main|--open-pr/.test(e.message);
+    return { code: 2, out: [removed
+      ? "land: --to-main and --open-pr were removed (git-modes). scripts/land prints the merge or pull request command for a person to run."
+      : `land: ${e.message}. usage: scripts/land [--root <path>] [--message <msg>]`] };
+  }
+  const root = path.resolve(values.root ?? ".");
+  const g = gitConfig(readConfig(root));
+  const out = [];
+  const say = (s) => out.push(s);
+
+  const branch = git(root, "rev-parse", "--abbrev-ref", "HEAD").out;
+  if (PROTECTED_BRANCHES.has(branch) || branch === "HEAD") {
+    return { code: 2, out: [`land: you are on ${branch}. Work on a feature branch (feat/<name>), then land.`] };
+  }
+  if (!g.autoCommit) return suggest(root, branch, g, values.message, env, say) ? { code: 0, out } : { code: 1, out };
+
+  // The commit must be exactly what verify checked: nothing unstaged or untracked left behind.
+  const status = git(root, "status", "--porcelain", "--untracked-files=all", "--", ".").out.split("\n").filter(Boolean);
+  const loose = status.filter((l) => !/^[MADRC] /.test(l));
+  if (loose.length) {
+    return { code: 2, out: ["land: stage every change you mean to commit (git add <files>) and remove the rest. Not staged:", ...loose.map((l) => `  ${l}`), ...excludeHint(root)] };
+  }
+  // Nothing staged (pmx-run committed the feature and any correction itself): no message is needed to land HEAD.
+  const message = status.length ? commitMessage(root, values.message) : null;
+  if (status.length && !message) return { code: 2, out: ["land: no commit message. Pass --message or add `-> commit: <message>` to the In Progress task."] };
+
+  const gate = gates(root, env, say);
+  if (!gate.ok) {
+    say("land: nothing was committed.");
+    return { code: 1, out };
+  }
+  if (status.length) {
+    const c = git(root, "commit", "-q", "-m", message);
+    if (!c.ok) {
+      say(`land: git commit failed: ${c.err}`);
+      return { code: 1, out };
+    }
+    say(`land: committed on ${branch}: ${message}`);
+  } else say(`land: nothing to commit on ${branch}; landing its last commit.`);
+
+  if (g.needPR && g.autoPush) return openPr(root, branch, g.mergeInto, message, gate, env, say) ? { code: 0, out } : { code: 1, out };
+  if (g.autoPush) {
+    const push = git(root, "push", "-u", "origin", branch);
+    say(push.ok ? `land: pushed ${branch}` : `land: push failed: ${push.err}`);
+    if (!push.ok) return { code: 1, out };
+  }
+  say("Next, a person runs:");
+  nextSteps(root, branch, g, message ?? prTitle(root, g.mergeInto), gate, say, { pushed: g.autoPush });
+  return { code: 0, out };
+}
+
+const q = (s) => (/^[\w@%+=:,./-]+$/.test(s) ? s : shq(s));
+
+// Uncommitted paths (staged, unstaged, untracked) with renames' old paths, from git with -z. git prints them relative to
+// the repository top; they are returned relative to root, where the printed commands run.
+function changedPaths(root) {
+  const prefix = git(root, "rev-parse", "--show-prefix").out;
+  const fields = spawnSync("git", ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--", "."], { cwd: root, encoding: "utf8" }).stdout.split("\0");
+  const paths = [];
+  for (let i = 0; i < fields.length; i++) {
+    const e = fields[i];
+    if (!e) continue;
+    paths.push(e.slice(3));
+    if (/^[RC]/.test(e)) paths.push(fields[++i]); // the old path follows a rename or copy
+  }
+  return [...new Set(paths.map((p) => (p.startsWith(prefix) ? p.slice(prefix.length) : p)))].sort();
+}
+
+// git.autoCommit false: verify the working tree, then print the commits and the next step. Commits nothing.
+function suggest(root, branch, g, given, env, say) {
+  const paths = changedPaths(root);
+  if (!paths.length) {
+    say(`land: nothing to commit on ${branch}.`);
+    const gate = gates(root, env, say);
+    if (!gate.ok) return false;
+    say("Next, a person runs:");
+    nextSteps(root, branch, g, prTitle(root, g.mergeInto), gate, say, { pushed: false });
+    return true;
+  }
+  const gate = gates(root, env, say);
+  if (!gate.ok) {
+    say("land: not ready; nothing to commit yet.");
+    return false;
+  }
+  // Criteria and their tests go first, alone: CI reruns each new criterion at the commit that added it and needs it
+  // to fail there (red before green).
+  const red = paths.some(isCriteria) ? paths.filter((f) => isCriteria(f) || isTestSide(f)) : [];
+  const rest = paths.filter((f) => !red.includes(f));
+  const features = [...new Set(red.filter(isCriteria).map((f) => f.split("/").at(-2)))];
+  const message = commitMessage(root, given) ?? "<commit message>";
+  const top = git(root, "rev-parse", "--show-toplevel").out;
+  say(`land: verified. The AI does not commit (git.autoCommit is false). A person runs${top && realpathSync(top) !== realpathSync(root) ? ` in ${root}` : ""}:`);
+  const add = (files, msg) => say(`  git add -- ${files.map(q).join(" ")} && git commit -m ${shq(msg)}`);
+  if (red.length) add(red, `test: ${features.join(", ")} acceptance criteria`);
+  if (rest.length) add(rest, message);
+  if (red.length && rest.length) say("  (keep these two commits apart and in this order: CI checks that the tests failed at the first one.)");
+  if (message === "<commit message>") say("  (no commit message found: add `-> commit: <message>` to the task in TASKS.md, or pass --message.)");
+  const untracked = untrackedPaths(root);
+  if (untracked.length) {
+    say("  Untracked files are in the commands above. If any is local-only, leave it out and hide it instead:");
+    for (const l of excludeHint(root, untracked).slice(1)) say(l);
+  }
+  say("Then:");
+  nextSteps(root, branch, g, message, gate, say, { pushed: false });
+  return true;
+}
+
+// The merge or pull request command. Never run here: a person runs it (or merges the pull request).
+function nextSteps(root, branch, g, title, { result, audit, evidence }, say, { pushed }) {
+  if (g.needPR) {
+    const dir = evidence ? path.resolve(root, evidence) : path.join(root, ".pmaster");
+    mkdirSync(dir, { recursive: true });
+    const body = path.join(dir, "pr-body.md");
+    writeFileSync(body, `${prBody(result, audit.out, evidence, null)}\n`);
+    say(`  ${pushed ? "" : `git push -u origin ${q(branch)} && `}gh pr create --base ${g.mergeInto} --head ${q(branch)} --title ${shq(title)} --body-file ${q(path.relative(root, body))}`);
+    say(`  A person merges the pull request into ${g.mergeInto}.`);
+  } else {
+    say(`  git switch ${g.mergeInto} && git merge --ff-only ${q(branch)}${git(root, "remote").out ? ` && git push origin ${g.mergeInto}` : ""}`);
+  }
+}
+
+// Push the feature branch and open a pull request to base with the results. Never merges.
+function openPr(root, branch, base, message, { result, audit, evidence }, env, say) {
+  const push = git(root, "push", "-u", "origin", branch);
+  if (!push.ok) {
+    say(`land: push failed: ${push.err}`);
+    return false;
+  }
+  say(`land: pushed ${branch}`);
+  const existing = run("gh", ["pr", "view", branch, "--json", "url,state", "-q", "select(.state == \"OPEN\") | .url"], root, env);
+  if (existing.ok && existing.out) {
+    say(`land: pull request already open: ${existing.out}`);
+    return true;
+  }
+  const pr = run("gh", ["pr", "create", "--base", base, "--head", branch, "--title", message ?? prTitle(root, base), "--body", prBody(result, audit.out, evidence, git(root, "rev-parse", "HEAD").out.trim())], root, env);
+  if (!pr.ok) {
+    say(`land: gh pr create failed: ${pr.err}`);
+    return false;
+  }
+  say(`land: pull request to ${base}: ${pr.out}. Merging is left to a person.`);
+  return true;
+}
+
+// Name the pull request (and its squash commit) after the work: skip the progress and correction commits pmx-run adds last.
+function prTitle(root, base) {
+  const subjects = git(root, "log", "--no-merges", "--format=%s", `${base}..HEAD`).out.split("\n").filter(Boolean);
+  return subjects.find((s) => !/^chore\(correct\):|^chore: .+ progress$/.test(s)) ?? git(root, "log", "-1", "--format=%s").out.trim();
+}
+
+// verify must be VERIFIED and audit-run must pass, in that order.
+function gates(root, env, say) {
+  const verify = run(path.join(SCRIPTS, "verify"), ["--root", root], root, env);
+  const evidence = verify.out.match(/^Evidence: (.+)$/m)?.[1];
+  say(verify.out.split("\n")[0] ?? "verify: no output");
+  if (verify.code !== 0) {
+    say("land: verify is not VERIFIED.");
+    return { ok: false };
+  }
+  const audit = run(path.join(SCRIPTS, "audit-run"), [root], root, env);
+  say(audit.out.split("\n").at(-1) ?? "audit-run: no output");
+  if (audit.code !== 0) {
+    say(audit.out);
+    say("land: audit-run did not pass.");
+    return { ok: false };
+  }
+  const result = evidence && existsSync(path.resolve(root, evidence, "result.json")) ? JSON.parse(readFileSync(path.resolve(root, evidence, "result.json"), "utf8")) : { verdict: "VERIFIED" };
+  return { ok: true, result, audit, evidence };
+}
+
+const isMain = (() => {
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+})();
+if (isMain) {
+  const r = land(process.argv.slice(2));
+  console.log(r.out.join("\n"));
+  process.exit(r.code);
+}

@@ -1,0 +1,26 @@
+{
+  "$schema": "./workflow.schema.json",
+  "maxIterations": 3,
+  "maxSameFailure": 3,
+  "git": {
+    "mode": "custom",
+    "mergeInto": "main",
+    "needPR": true,
+    "autoCommit": true,
+    "autoPush": false
+  },
+  "design": "none",
+  "docsLanguage": "ko",
+  "selfCorrect": {
+    "threshold": 2,
+    "userThreshold": 1,
+    "autoApply": false
+  },
+  "crossReview": {
+    "enabled": false,
+    "reviewers": []
+  },
+  "stack": {
+    "frontend": "react-vite"
+  }
+}
