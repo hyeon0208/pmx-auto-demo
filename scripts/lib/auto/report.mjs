@@ -2,7 +2,7 @@
 // <project>/.pmaster/auto/<date>/report.md, and a short summary for the Claude window. Plain words, problems first:
 // failed -> not verified -> passed. Unfixed security details of a public repository stay in the local copy only.
 import { spawnSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { secretProblem } from "../cross-review.mjs";
 
@@ -40,7 +40,8 @@ export function buildReport(run, { repo, now = new Date().toISOString(), publicR
   L.push(`완료 ${merged.length} · 실패 ${failCount} · 확인 못 함 ${unverified.length}        ${duration(run.startedAt, run.endedAt ?? now)} (${hm(run.startedAt)}~${run.endedAt ? hm(run.endedAt) : "진행 중"})`, "");
   L.push(`상태: ${run.status === "done" ? (held.length || skipped.length ? `미완성: ${held.length + skipped.length}개 보류` : "완성") : run.status === "running" ? "진행 중" : run.status === "stopped" ? `멈춤${run.stopReason ? ` (${run.stopReason})` : ""}` : `실패 (${run.error ?? ""})`}`, "");
   L.push("| 상태 | 작업 | 무엇이 생겼나 | PR | 코드 |", "|---|---|---|---|---|");
-  const order = [...held, ...skipped, ...tasks.filter((t) => !["held", "skipped"].includes(t.status))];
+  const rest = tasks.filter((t) => !["held", "skipped"].includes(t.status));
+  const order = [...held, ...skipped, ...rest.filter((t) => t.unverified?.length), ...rest.filter((t) => !t.unverified?.length)];
   for (const t of order) {
     const pr = t.pr ? `[#${t.pr}](${url(`pull/${t.pr}`)})` : "";
     const code = t.pr ? `[변경 ${t.files?.length ?? "?"}개 파일](${url(`pull/${t.pr}/files`)})` : "";
@@ -60,12 +61,19 @@ export function buildReport(run, { repo, now = new Date().toISOString(), publicR
   }
   for (const t of skipped) problems.push([`✗ ${t.id} ${t.title}: 건너뜀`, [`무슨 일     ${t.heldReason ?? "앞 작업이 보류됨"}`]]);
   for (const { t, u } of unverified) problems.push([`! 확인 못 함: ${t.id} ${t.title}`, [u]]);
+  if (!publicRepo) for (const x of final?.secret ?? []) problems.push(["✗ 최종 점검 보안 문제 (내 컴퓨터에만)", [x]]);
   if (!problems.length) L.push(`문제 없음. 확인한 것: 작업마다 고정 검사기(verify, audit-run), CI, 검토자 ${run.tasks.length ? "3명 이상" : ""}${final ? ", 최종 점검" : ""}.`, "");
   for (const [h, rows] of problems) L.push(`### ${h}`, ...rows.map((r) => `- ${r}`), "");
   const minors = merged.flatMap((t) => (t.findings ?? []).filter((f) => f.severity !== "critical" && !f.fixedIn).map((f) => ({ t, f })));
   if (minors.length) {
     L.push("### 다음에 할 일 (머지를 막지 않은 지적)", "");
-    for (const { t, f } of minors) L.push(`- ${t.id}: ${cell(f.title)}${f.file ? ` (${f.file})` : ""}`);
+    for (const { t, f } of minors) L.push(`- ${t.id}: ${publicRepo && f.perspective === "security" ? "보안 관련 지적 (내 컴퓨터 보고서에)" : `${cell(f.title)}${f.file ? ` (${f.file})` : ""}`}`);
+    L.push("");
+  }
+  const decisions = tasks.flatMap((t) => (t.decisions ?? []).map((d) => ({ t, d })));
+  if (decisions.length) {
+    L.push("## AI가 정한 것", "", "사람에게 묻지 않고 검토자 의견을 들어 정했습니다. 원하던 것과 다르면 이것부터 보세요.", "");
+    for (const { t, d } of decisions) L.push(`- ${t.id}: ${cell(d.what)}${d.why ? ` (이유: ${cell(d.why)})` : ""}`);
     L.push("");
   }
   L.push("## 작업별 내역", "");
@@ -99,7 +107,9 @@ export function publish(root, run, opts) {
   const local = buildReport(run, { ...opts, publicRepo: false });
   const dir = path.join(root, ".pmaster", "auto", dateOf(run.startedAt));
   mkdirSync(dir, { recursive: true });
-  writeFileSync(path.join(dir, `report-${run.id}.md`), `${local.body}\n`);
+  // intent 6: .pmaster/auto/<date>/report.md (a second run on the same day gets report-<id>.md beside it).
+  const name = existsSync(path.join(dir, "report.md")) && !readFileSync(path.join(dir, "report.md"), "utf8").includes(run.id) ? `report-${run.id}.md` : "report.md";
+  writeFileSync(path.join(dir, name), `${local.body}\n\n<!-- run ${run.id} -->\n`);
   const shared = buildReport(run, opts);
   let body = shared.body.length > ISSUE_LIMIT ? `${shared.body.slice(0, ISSUE_LIMIT)}\n\n(길어서 잘랐습니다. 전체는 내 컴퓨터 보고서에)` : shared.body;
   const secret = secretProblem(body, {});

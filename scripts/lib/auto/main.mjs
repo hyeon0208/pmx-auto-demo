@@ -16,7 +16,7 @@ import { gitConfig } from "../git-config.mjs";
 import { isProtectedRel } from "../guard.mjs";
 import { callReviewer, enabled as crossEnabled, loadKeys, readConfig as readCrossConfig, secretProblem } from "../cross-review.mjs";
 import { exactRevertOf } from "../verify/git.mjs";
-import { runWithLimits } from "./claude.mjs";
+import { runClaude, runWithLimits } from "./claude.mjs";
 import { publish } from "./report.mjs";
 import { freeze, hashDir } from "./freeze.mjs";
 import { gateReasons, MIN_REVIEWERS, openCriticals, SAFETY_REVIEWERS, safetyFiles } from "./gate.mjs";
@@ -138,6 +138,7 @@ async function waitCi(root, repo, sha, { timeoutMs = 90 * 60_000, emptyGraceMs =
 const leaderPrompt = (task, run, branch) => [
   "You are the leader of autonomous work (/pmx-auto) in this worktree. A person started it and is asleep: never ask the person anything and never wait for an approval.",
   `Branch: ${branch} (from the latest origin/main). Task ${task.id}: ${task.title}${task.why ? ` (why: ${task.why})` : ""}.`,
+  ...(task.detail ? [`Details (do not copy security details into commit messages or public text):\n${task.detail}`] : []),
   `The person's words when starting: "${run.words}".`,
   "Do the task with .claude/skills/pmx-run/SKILL.md, with these autonomous rules replacing every step that asks or waits for a person:",
   "- Decide yourself: behavior, screens, data, login policy, libraries, how to build it. Never alone: put the questions of this task in one file and run `scripts/pmx-auto decide --question <file>` (Bash timeout 600000 ms). It returns independent opinions from other reviewers (user, technical and risk views); then you decide.",
@@ -350,8 +351,7 @@ class Runner {
   // One pass over the task list in order; tasks added during the run (add-task) are picked up as they come.
   async pass() {
     const run = this.run;
-    for (let i = 0; i < run.tasks.length; i++) {
-      this.takeAdded();
+    for (let i = 0; this.takeAdded(), i < run.tasks.length; i++) {
       const task = run.tasks[i];
       if (this.stopped()) return;
       if (["merged", "held", "skipped"].includes(task.status)) continue;
@@ -431,13 +431,21 @@ class Runner {
     const criticals = ok.flatMap((x) => (x.findings ?? []).filter((f) => f.severity === "critical"));
     run.final = { head, verify: checks.verify, ci: run.mainCi, reviewers: ok.length, criticals: criticals.length, failed: null };
     this.log({ event: "final-check", head, verify: checks.verify, reviewers: ok.length, criticals: criticals.length });
-    const problems = [...(checks.verify === "VERIFIED" ? [] : [`전체 검사 ${checks.verify}`]), ...(ok.length < 3 ? [`검토자 ${ok.length}명만 답함`] : []), ...criticals.map((f) => f.title)];
+    if (ok.length < 3) {
+      run.final.failed = `최종 점검 검토자가 ${ok.length}명만 답함 (3명 필요). 함께 동작하는지 확인하지 못했습니다`;
+      return this.save();
+    }
+    // Security findings are described only in the local report and the fix session, never in public text (PR, issue).
+    const pub = (f) => (f.perspective === "security" ? "보안 문제 (내 컴퓨터 보고서에)" : f.title);
+    const withPerspective = ok.flatMap((x) => (x.findings ?? []).filter((f) => f.severity === "critical").map((f) => ({ ...f, perspective: x.perspective })));
+    run.final.secret = withPerspective.filter((f) => f.perspective === "security").map((f) => `${f.title}: ${f.detail}`);
+    const problems = [...(checks.verify === "VERIFIED" ? [] : [`전체 검사 ${checks.verify}`]), ...withPerspective.map(pub)];
     if (!problems.length) return this.save();
-    if (again || this.stopped()) {
+    if (again || this.stopped() || run.tasks.some((t) => t.id === "FINAL-FIX")) {
       run.final.failed = problems.join("; ");
       return this.save();
     }
-    const fix = { id: "FINAL-FIX", title: "최종 점검에서 나온 문제 고치기", why: `작업들을 함께 검토하니 문제가 나왔다: ${problems.join(" / ")}\n${criticals.map((f) => `- ${f.title}: ${f.detail}${f.file ? ` (${f.file})` : ""}`).join("\n")}`, depends: [], status: "todo", shas: [], added: true, addedBy: "final-check" };
+    const fix = { id: "FINAL-FIX", title: "최종 점검에서 나온 문제 고치기", why: `작업들을 함께 검토하니 문제가 나왔다: ${problems.join(" / ")}`, detail: withPerspective.map((f) => `- ${f.title}: ${f.detail}${f.file ? ` (${f.file})` : ""}`).join("\n"), depends: [], status: "todo", shas: [], added: true, addedBy: "final-check" };
     run.tasks.push(fix);
     this.save();
     await this.task(fix);
@@ -452,18 +460,16 @@ class Runner {
   // A finished run keeps only its report, log and review records; the frozen copy and worktrees go. Only the 10 most
   // recent runs of a repository are kept (user decision 2026-12-14). Stopped or failed runs stay until the next start.
   cleanup() {
-    try {
-      rmSync(this.workDir(), { recursive: true, force: true });
-      git(this.root, "worktree", "prune");
-      const frozen = this.run.frozenDir;
-      if (frozen && existsSync(frozen)) {
-        sh("chmod", ["-R", "u+w", frozen]);
-        rmSync(frozen, { recursive: true, force: true });
-      }
-      pruneRuns(path.join(this.dir, "runs"), this.run.id);
-    } catch (e) {
-      this.log({ event: "cleanup-problem", problem: e.message });
+    const step = (fn) => { try { fn(); } catch (e) { this.log({ event: "cleanup-problem", problem: e.message }); } };
+    for (const dir of [this.workDir(), this.run.frozenDir]) {
+      step(() => {
+        if (!dir || !existsSync(dir)) return;
+        sh("chmod", ["-R", "u+w", dir]);
+        rmSync(dir, { recursive: true, force: true });
+      });
     }
+    step(() => git(this.root, "worktree", "prune"));
+    step(() => pruneRuns(path.join(this.dir, "runs"), this.run.id));
   }
 
   // Worktrees live outside the protected state folder, or the guard would block every edit in them.
@@ -676,6 +682,7 @@ class Runner {
     task.step = "merge";
     task.mergeStarted = head;
     this.save();
+    gh(this.root, "pr", "ready", String(task.pr)); // a held task's PR was turned into a draft; a retry undoes that
     const m = gh(this.root, "pr", "merge", String(task.pr), "--squash", "--match-head-commit", head);
     let view = {};
     for (let i = 0; i < 5 && !view.state; i++) {
@@ -724,7 +731,7 @@ export function reconcile(root, run) {
 // Questions a person used to answer (intent 4): other reviewers give their view separately, the leader decides.
 // Cross-review models when on (text only), else three Claude sessions that may read the code but not change it.
 const VIEWS = { user: "the person who will use this product", tech: "the engineer who keeps this code working", risk: "someone looking for what could go wrong (data loss, security, cost, hard to undo)" };
-export async function decide(root, run, question, { runner = runWithLimits } = {}) {
+export async function decide(root, run, question, { runner = runClaude } = {}) {
   const prompt = (view) => [
     `Autonomous work must decide the questions below without the person, who said: "${run.words}". Give your view as ${VIEWS[view]}.`,
     "For each question: your recommendation, why, and what would make you change it. Under 300 words. Follow the project's product/PRODUCT.md and AGENTS.md. Do not change any file.",
@@ -738,12 +745,13 @@ export async function decide(root, run, question, { runner = runWithLimits } = {
     const r = external[i];
     if (r) {
       try {
-        if (!secretProblem(prompt(view), keys)) return { view, by: r.name ?? r.provider, ok: true, text: await callReviewer(r, prompt(view), keys, 8 * 60_000) };
+        if (!secretProblem(prompt(view), keys)) return { view, by: r.name ?? r.provider, ok: true, text: await callReviewer(r, prompt(view), keys, 4 * 60_000) };
       } catch {
         // falls back to Claude
       }
     }
-    const res = await runner({ cwd: root, prompt: prompt(view), timeoutMs: 8 * 60_000, permissionMode: "default", disallowedTools: ["Edit", "Write", "MultiEdit", "NotebookEdit", "Bash"], env: { PMX_AUTO_RUN: run.id, PMX_AUTO_ROLE: "decide" } });
+    // Bash in the leader allows 10 minutes: external 4 + Claude 4 at most, and no waiting on a usage limit.
+    const res = await runner({ cwd: root, prompt: prompt(view), timeoutMs: 4 * 60_000, permissionMode: "default", disallowedTools: ["Edit", "Write", "MultiEdit", "NotebookEdit", "Bash"], env: { PMX_AUTO_RUN: run.id, PMX_AUTO_ROLE: "decide" } });
     return { view, by: "claude", ok: res.ok, text: res.ok ? res.text : `(답 없음: ${res.error})` };
   }));
 }
@@ -784,9 +792,10 @@ async function main(argv) {
     if (!run || !values.title) return console.error("usage: scripts/pmx-auto add-task --title <title> --why <why>"), 2;
     const file = path.join(p.runDir(run.id), "added.jsonl");
     const added = readLines(file);
-    if (added.length + run.tasks.filter((t) => t.added && t.addedBy !== "final-check").length >= 3) return console.error("pmx-auto add-task: a run adds at most 3 tasks. Write it in TASKS.md instead."), 1;
+    const ids = new Set([...added.map((a) => a.id), ...run.tasks.filter((t) => t.added && t.addedBy !== "final-check").map((t) => t.id)]);
+    if (ids.size >= 3) return console.error("pmx-auto add-task: a run adds at most 3 tasks. Write it in TASKS.md instead."), 1;
     const task = run.tasks.find((t) => t.status === "working");
-    const id = `ADD-${added.length + 1}`;
+    const id = `ADD-${ids.size + 1}`;
     appendLine(file, { id, title: values.title, why: values.why ?? "", task: task?.id, at: new Date().toISOString() });
     return console.log(`추가했습니다: ${id} ${values.title} (지금 작업 다음에 합니다)`), 0;
   }

@@ -119,7 +119,8 @@ export function onAnswer(input, env = process.env, root = env.CLAUDE_PROJECT_DIR
 
 // The report summary once, at the next prompt or session start after a run ends (intent 1-4: "끝나면 창에 나오고,
 //창이 닫혀 있었으면 다음에 열 때 나온다").
-export function unseenSummary(dir) {
+export function unseenSummary(dir, env = process.env) {
+  if (!attended(env)) return null; // a headless session must not use up the one showing
   const run = readJson(paths(dir).run);
   if (!run || !["done", "stopped", "failed"].includes(run.status) || pidAlive(run.pid)) return null;
   const key = `${run.id} ${run.endedAt}`;
