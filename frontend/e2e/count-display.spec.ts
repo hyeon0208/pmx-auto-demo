@@ -36,8 +36,8 @@ test.describe('폭 320px', () => {
     expect(withoutBox!.y).toBeGreaterThanOrEqual(totalBox!.y + totalBox!.height)
 
     await page.getByRole('textbox', { name: '글' }).fill('가나다 '.repeat(300))
-    await expect(total).toHaveText('1200')
-    await expect(withoutSpaces).toHaveText('900')
+    await expect(total).toHaveText('500')
+    await expect(withoutSpaces).toHaveText('375')
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
     expect(overflow).toBeLessThanOrEqual(0)
     await page.screenshot(shot('count-display-03-narrow-long'))

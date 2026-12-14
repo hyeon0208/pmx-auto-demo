@@ -58,3 +58,13 @@ body {
 .char-counter .count-secondary output {
   font-size: 1rem;
 }
+
+.char-counter .limit-hint,
+.char-counter .limit-notice {
+  margin: 0;
+  font-size: 0.875rem;
+}
+
+.char-counter .limit-notice {
+  min-height: 1.5em;
+}
