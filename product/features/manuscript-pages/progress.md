@@ -9,3 +9,10 @@
 - 2026-12-14 decision: 잘리기 전 글은 상태에 두지 않고 글자 수만 두며, limitInput이 이미 센 결과를 다시 쓴다 — 큰 글이 메모리에 남지 않고 두 번 세지 않는다(위험·기술 검토자) (by 자율 작업)
 - 2026-12-14 decision: 검토자 의견 중 받지 않은 것 — 사용자 Q4 "붙여 넣은 글 전체는"(원래 있던 글까지 더한 수라 "잘리기 전 글 전체는"으로 함), 위험 Q5 "5MB로 시간을 재고 상한을 두기"(제한 판단이 T-003부터 이미 글 전체를 세므로 새 비용이 아니고, 이 작업은 그 결과를 다시 쓸 뿐이다. 속도는 확인 못 함으로 남김), 위험 Q4 "알림에 aria-describedby로 잇기"(status 영역의 설명은 알림과 함께 읽힌다는 보장이 없어 쓰지 않음) (by 자율 작업)
 - 2026-12-14 approved: intent and acceptance (4 items) by 자율 작업
+- 2026-12-14 수용 기준 4개와 실패하는 테스트 커밋(355187f) → 4개 모두 이전 화면 코드에서 assertion 실패 확인(원고지 매수 이름표·잘리기 전 줄 없음) → red (human interventions: 0, none)
+- 2026-12-14 manuscriptPages(200으로 나눠 올림), limitInput이 센 잘리기 전 글자 수·넣으려던 문자소 수를 돌려줌, 원고지 매수 줄·잘리기 전 줄(보통 문단, keep-all), e2e/manuscript-pages.spec.ts, 주제 문서·결정 기록 0004 → npm run check 통과(31 tests), Playwright 7개 통과(.pmaster/evidence/manuscript-pages/20261214-drive/screenshots, 320px 가로 스크롤 없음) → 구현 커밋(1784be2) (human interventions: 0, none)
+- 2026-12-14 scripts/verify --all → NOT VERIFIED(이 worktree의 로컬 main이 6ee16f2로 뒤처져 T-002·T-003 항목을 새 항목으로 봄, T-003과 같은 원인) → scripts/verify --all --base origin/main → VERIFIED (.pmaster/evidence/manuscript-pages/20261214-114914) (human interventions: 0, none)
+- 2026-12-14 확인 못 함: 실제 VoiceOver·TalkBack에서 막힘 알림 뒤 잘리기 전 줄이 읽히는지(live 영역이 아니라 이어 읽어야 들림), 실제 클립보드 붙여 넣기(Playwright insertText로만 확인), 수 MB 붙여 넣기 속도(T-003부터 제한 판단이 글 전체를 센다), 맥·휴대폰 한글 입력기에서 조합 중 잘림(조합 한 글자는 넣으려던 문자소 1개라 잘리기 전 줄이 나오지 않는다고 봄). 배포·운영 DB·결제 키는 이 기능에 필요 없음
+- 2026-12-14 생략(자율 작업 규칙): pmx-review, judge, scripts/land는 실행기의 검토자와 머지 관문이 대신함
+- 2026-12-14 self-correct: 같은 실패(red count-display/*, 로컬 main이 뒤처짐)가 T-003·T-004에서 되풀이됨 → 원인은 verify의 base 선택(보호 경로 scripts/lib/verify/git.mjs). 재현이 git 참조 상태라 prove-check로 증명할 수 없어 제안만 남김: `git apply .pmaster/corrections/m-mxn7mefiww3/check.patch`(upstream.md 함께), mistakes resolve --status proposed
+- 2026-12-14 알려진 한계: 화면에 원고지 매수 둘(입력 칸 3장, 잘리기 전 6장)이 함께 보인다. 사람이 500자 제한을 올리기로 하면 잘리기 전 줄은 지운다(`docs/adr/0004-manuscript-pages.md`)

@@ -14,11 +14,9 @@
 
 ## In Progress
 
-- [ ] T-004 원고지 매수: 1000자 이상 긴 글을 붙여 넣으면 200자 원고지 몇 장인지 보여 준다 -> skill: pmx-run -> verify: scripts/verify --all -> feature: manuscript-pages -> commit: feat(fe): 원고지 매수
-  - 500자 제한(T-003)과의 충돌은 자율 작업이 검토자 의견을 받아 정한다(`product/features/manuscript-pages/intent.md`)
-
 ## Completed
 
+- [x] T-004 원고지 매수: 1000자 이상 긴 글을 붙여 넣으면 200자 원고지 몇 장인지 보여 준다 -> skill: pmx-run -> verify: scripts/verify --all -> feature: manuscript-pages -> commit: feat(fe): 원고지 매수
 - [x] T-003 글자 수 제한: 입력은 최대 500자까지만 받고, 넘으면 더 입력되지 않게 막는다 -> skill: pmx-run -> verify: scripts/verify --all -> feature: char-limit -> commit: feat(fe): 글자 수 제한
 - [x] T-002 기본 표시 기준: 처음 화면에 공백 포함 글자 수와 공백 뺀 글자 수 중 무엇을 크게 보여 줄지 정해 바꾼다 -> skill: pmx-run -> verify: scripts/verify --all -> feature: count-display -> commit: feat(fe): 기본 표시 기준
 - [x] T-001 글자 수 세기: 입력한 글의 글자 수와 공백 뺀 글자 수를 보여 준다. 빈 입력과 이모지(👍는 1글자)도 맞게 센다 -> skill: pmx-run -> verify: scripts/verify --all -> feature: char-count -> commit: feat(fe): 글자 수 세기
