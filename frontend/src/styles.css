@@ -60,11 +60,17 @@ body {
 }
 
 .char-counter .limit-hint,
-.char-counter .limit-notice {
+.char-counter .limit-notice,
+.char-counter .limit-cut-total {
   margin: 0;
   font-size: 0.875rem;
 }
 
 .char-counter .limit-notice {
   min-height: 1.5em;
+}
+
+/* Keeps "1200자" and "6장" whole when the line wraps on a narrow screen. */
+.char-counter .limit-cut-total {
+  word-break: keep-all;
 }

@@ -1,21 +1,28 @@
 import { useId, useState, type ChangeEvent } from 'react'
 import { countCharacters } from './countCharacters'
 import { MAX_CHARACTERS, limitInput } from './limitInput'
+import { MANUSCRIPT_PAGE_SIZE, manuscriptPages } from './manuscriptPages'
 
 export function CharCounter() {
   const [text, setText] = useState('')
   const [blocked, setBlocked] = useState(false)
+  // Only the count of the text before trimming is kept, never the text itself (product/features/manuscript-pages/intent.md).
+  const [cutTotal, setCutTotal] = useState<number | null>(null)
   const inputId = useId()
   const hintId = useId()
   const totalId = useId()
   const withoutSpacesId = useId()
   const totalNoteId = useId()
+  const pagesId = useId()
+  const pagesNoteId = useId()
   const { total, withoutSpaces } = countCharacters(text)
 
   const handleChange = (event: ChangeEvent<HTMLTextAreaElement>) => {
     const textarea = event.target
     const limited = limitInput(text, textarea.value)
     setBlocked(limited !== null)
+    // A single grapheme cut at the limit (one more key) says nothing new; several at once is a paste, drop or autocomplete.
+    setCutTotal(limited !== null && limited.insertedCount > 1 ? limited.attemptedTotal : null)
     if (limited === null) {
       setText(textarea.value)
       return
@@ -37,6 +44,11 @@ export function CharCounter() {
       <p role="status" className="limit-notice">
         {blocked ? `${MAX_CHARACTERS}자까지만 쓸 수 있어요` : ''}
       </p>
+      {cutTotal !== null && (
+        <p className="limit-cut-total">
+          잘리기 전 글 전체는 {cutTotal}자, {MANUSCRIPT_PAGE_SIZE}자 원고지 {manuscriptPages(cutTotal)}장이에요
+        </p>
+      )}
       <dl>
         <div className="count-primary">
           <dt id={totalId}>글자 수</dt>
@@ -53,6 +65,19 @@ export function CharCounter() {
           <dt id={withoutSpacesId}>공백 뺀 글자 수</dt>
           <dd>
             <output aria-labelledby={withoutSpacesId}>{withoutSpaces}</output>
+          </dd>
+        </div>
+        <div className="count-secondary">
+          <dt id={pagesId}>원고지 매수</dt>
+          <dd>
+            <output aria-labelledby={pagesId} aria-describedby={pagesNoteId}>
+              {manuscriptPages(total)}
+            </output>
+            장 (
+            <span id={pagesNoteId} className="count-note">
+              {MANUSCRIPT_PAGE_SIZE}자 원고지 기준
+            </span>
+            )
           </dd>
         </div>
       </dl>
