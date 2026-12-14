@@ -21,8 +21,8 @@ export function CharCounter() {
     const textarea = event.target
     const limited = limitInput(text, textarea.value)
     setBlocked(limited !== null)
-    // A single grapheme cut at the limit (one more key) says nothing new; several at once is a paste, drop or autocomplete.
-    setCutTotal(limited !== null && limited.insertedCount > 1 ? limited.attemptedTotal : null)
+    // One grapheme over the limit (one more key, or a Korean syllable splitting into two while composing) says nothing new.
+    setCutTotal(limited !== null && limited.attemptedTotal > MAX_CHARACTERS + 1 ? limited.attemptedTotal : null)
     if (limited === null) {
       setText(textarea.value)
       return

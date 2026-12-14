@@ -12,7 +12,13 @@
 - 2026-12-14 수용 기준 4개와 실패하는 테스트 커밋(355187f) → 4개 모두 이전 화면 코드에서 assertion 실패 확인(원고지 매수 이름표·잘리기 전 줄 없음) → red (human interventions: 0, none)
 - 2026-12-14 manuscriptPages(200으로 나눠 올림), limitInput이 센 잘리기 전 글자 수·넣으려던 문자소 수를 돌려줌, 원고지 매수 줄·잘리기 전 줄(보통 문단, keep-all), e2e/manuscript-pages.spec.ts, 주제 문서·결정 기록 0004 → npm run check 통과(31 tests), Playwright 7개 통과(.pmaster/evidence/manuscript-pages/20261214-drive/screenshots, 320px 가로 스크롤 없음) → 구현 커밋(1784be2) (human interventions: 0, none)
 - 2026-12-14 scripts/verify --all → NOT VERIFIED(이 worktree의 로컬 main이 6ee16f2로 뒤처져 T-002·T-003 항목을 새 항목으로 봄, T-003과 같은 원인) → scripts/verify --all --base origin/main → VERIFIED (.pmaster/evidence/manuscript-pages/20261214-114914) (human interventions: 0, none)
-- 2026-12-14 확인 못 함: 실제 VoiceOver·TalkBack에서 막힘 알림 뒤 잘리기 전 줄이 읽히는지(live 영역이 아니라 이어 읽어야 들림), 실제 클립보드 붙여 넣기(Playwright insertText로만 확인), 수 MB 붙여 넣기 속도(T-003부터 제한 판단이 글 전체를 센다), 맥·휴대폰 한글 입력기에서 조합 중 잘림(조합 한 글자는 넣으려던 문자소 1개라 잘리기 전 줄이 나오지 않는다고 봄). 배포·운영 DB·결제 키는 이 기능에 필요 없음
+- 2026-12-14 확인 못 함: 실제 VoiceOver·TalkBack에서 막힘 알림 뒤 잘리기 전 줄이 읽히는지(live 영역이 아니라 이어 읽어야 들림), 실제 클립보드 붙여 넣기(Playwright insertText로만 확인), 수 MB 붙여 넣기 속도(T-003부터 제한 판단이 글 전체를 센다), 맥·휴대폰 한글 입력기에서 조합 중 잘림(jsdom에서 499자 뒤 "간"→"가나" 한 번의 변경만 확인). 배포·운영 DB·결제 키는 이 기능에 필요 없음
 - 2026-12-14 생략(자율 작업 규칙): pmx-review, judge, scripts/land는 실행기의 검토자와 머지 관문이 대신함
 - 2026-12-14 self-correct: 같은 실패(red count-display/*, 로컬 main이 뒤처짐)가 T-003·T-004에서 되풀이됨 → 원인은 verify의 base 선택(보호 경로 scripts/lib/verify/git.mjs). 재현이 git 참조 상태라 prove-check로 증명할 수 없어 제안만 남김: `git apply .pmaster/corrections/m-mxn7mefiww3/check.patch`(upstream.md 함께), mistakes resolve --status proposed
 - 2026-12-14 알려진 한계: 화면에 원고지 매수 둘(입력 칸 3장, 잘리기 전 6장)이 함께 보인다. 사람이 500자 제한을 올리기로 하면 잘리기 전 줄은 지운다(`docs/adr/0004-manuscript-pages.md`)
+- 2026-12-14 decision: 잘리기 전 줄은 넣으려던 문자소 수가 아니라 잘리기 전 글이 500자보다 두 글자 이상 많을 때(502자부터) 보인다 — 499자 뒤 "간"에 모음을 쳐 "가나"가 되면 넣으려던 글이 두 글자로 보여 "501자"가 떴다(검토 조언으로 찾음). 한 글자 더 친 경우와 같이 군더더기다 (by 자율 작업)
+- 2026-12-14 manuscript-ime.test.tsx(499자 + "간"→"가나")가 실패함을 확인 → 조건을 attemptedTotal > 501로 바꾸고 insertedCount를 지움, 수용 기준 paste-line-when 설명을 같은 규칙으로(verify 명령·테스트는 그대로) → npm run check 통과(32 tests) (human interventions: 0, none)
+- 2026-12-14 알려진 한계: 잘리기 전 줄은 나타날 때만 자리를 차지해 그 아래 숫자들이 한두 줄 내려간다(막힘 알림은 T-003에서 자리를 잡아 두었다). 잘린 순간에만 생기는 일이라 그대로 둔다
+- 2026-12-14 decision: 잘리기 전 줄은 넣으려던 문자소 수가 아니라 잘리기 전 글이 500자보다 두 글자 이상 많을 때(502자부터) 보인다 — 499자 뒤 "간"에 모음을 쳐 "가나"가 되면 넣으려던 글이 두 글자로 보여 "501자"가 떴다(검토 조언으로 찾음). 한 글자 더 친 경우와 같이 군더더기다 (by 자율 작업)
+- 2026-12-14 manuscript-ime.test.tsx(499자 + "간"→"가나")가 실패함을 확인 → 조건을 attemptedTotal > 501로 바꾸고 insertedCount를 지움, 수용 기준 paste-line-when 설명을 같은 규칙으로(verify 명령·테스트는 그대로) → npm run check 통과(32 tests) (human interventions: 0, none)
+- 2026-12-14 알려진 한계: 잘리기 전 줄은 나타날 때만 자리를 차지해 그 아래 숫자들이 한두 줄 내려간다(막힘 알림은 T-003에서 자리를 잡아 두었다). 잘린 순간에만 생기는 일이라 그대로 둔다
