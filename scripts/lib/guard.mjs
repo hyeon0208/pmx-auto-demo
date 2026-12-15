@@ -8,6 +8,7 @@ import { existsSync, readFileSync, realpathSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { repoKey } from "./auto/state.mjs";
 import { gitConfig } from "./git-config.mjs";
 
 // Protected paths, relative to the project root, matched in lower case (APFS is case-insensitive by default).
@@ -90,11 +91,69 @@ const underAutoHome = (given) => {
   return abs === home || abs.startsWith(`${home}/`) || home.startsWith(`${abs}/`);
 };
 
+// auto-guard (intent decision 4, 2026-12-15): the leader of a live autonomous run may change protected paths inside its
+// own worktree, so a task can fix safety files; the run's frozen checks and five reviewers judge the merge. These stay
+// blocked even then: the config (git.autoMerge), the session's own hook settings, git internals and verify state.
+const AUTO_KEEP = [/(^|\/)workflow\.config\.json$/, /(^|\/)\.claude\/settings(\.local)?\.json$/, /^\.git(\/|$)/, /(^|\/)\.pmaster\/state(\/|$)/];
+const inside = (base, abs) => abs === base || abs.startsWith(`${base}/`);
+const relIn = (base, abs) => {
+  const rel = path.relative(base, abs);
+  return rel === ".." || rel.startsWith("../") || path.isAbsolute(rel) ? null : rel;
+};
+const autoAllowed = (rel, ctx) => Boolean(ctx.grant?.()) && !AUTO_KEEP.some((re) => re.test(rel.split(path.sep).join("/").toLowerCase()));
+
+// The runner (`node …/auto/main.mjs run|resume`) must be an ancestor of this hook process: the runner starts the leader's
+// claude, and claude starts its hooks. A session that only copies the environment (`PMX_AUTO_RUN=… claude -p`) or
+// points PMX_AUTO_HOME at a made-up run.json has no runner above it.
+function runnerIsAncestor(pid) {
+  if (!Number.isInteger(pid) || pid <= 1) return false;
+  for (let p = process.ppid, i = 0; p > 1 && i < 40; i++) {
+    const r = spawnSync("ps", ["-ww", "-o", "ppid=,command=", "-p", String(p)], { encoding: "utf8" });
+    const m = (r.stdout ?? "").trim().match(/^(\d+)\s+([\s\S]*)$/);
+    if (!m) return false;
+    if (p === pid) return /\/auto\/main\.mjs\s+(run|resume)(\s|$)/.test(m[2]);
+    p = Number(m[1]);
+  }
+  return false;
+}
+
+// The grant holds only for the leader of the run that is going now: run.json is that run and running, no stop flag, a
+// person's approval for it, this project is the run's worktree, and the runner started this session. Any doubt: no grant.
+export function autoGrant(root, cfg, env = process.env) {
+  if (!env.PMX_AUTO_RUN || env.PMX_AUTO_ROLE !== "leader" || !gitConfig(cfg).autoMerge) return null;
+  try {
+    const key = repoKey(root);
+    const work = env.PMX_AUTO_WORK || path.join(os.homedir(), ".pmaster", "auto-work");
+    if (path.dirname(realpathSync(root)) !== realish(path.join(work, key, env.PMX_AUTO_RUN, "wt"))) return null;
+    const dir = path.join(autoHome(), key);
+    const run = JSON.parse(readFileSync(path.join(dir, "run.json"), "utf8"));
+    const approval = JSON.parse(readFileSync(path.join(dir, "approval.json"), "utf8"));
+    if (run.id !== env.PMX_AUTO_RUN || run.status !== "running" || existsSync(path.join(dir, "stop"))) return null;
+    if (approval.by !== "person" || approval.runId !== run.id) return null;
+    return runnerIsAncestor(run.pid) ? { runId: run.id } : null;
+  } catch {
+    return null;
+  }
+}
+
+// The other checkouts of the repository an autonomous session works in (the person's main checkout and worktrees).
+// Their protected paths stay protected from that session, granted or not.
+function othersOf(root) {
+  const r = spawnSync("git", ["worktree", "list", "--porcelain"], { cwd: root, encoding: "utf8" });
+  if (r.status !== 0) return [];
+  const own = realish(root);
+  return r.stdout.split("\n").filter((l) => l.startsWith("worktree ")).map((l) => realish(l.slice(9))).filter((w) => w !== own);
+}
+const otherOf = (ctx, abs) => (ctx.others ?? []).find((o) => inside(o, realish(abs)));
+
 export function isProtected(word, ctx) {
   if (!word) return false;
   const abs = absPath(word, ctx);
   if (underAutoHome(abs)) return true;
-  return isProtectedRel(path.relative(ctx.root, abs));
+  const rel = path.relative(ctx.root, abs);
+  const other = relIn(ctx.root, abs) === null && otherOf(ctx, abs);
+  if (other) return isProtectedRel(path.relative(other, realish(abs)));
+  return isProtectedRel(rel) && !autoAllowed(rel, ctx);
 }
 
 // A folder that holds a protected path (the project root, `scripts`, `.pmaster`, `backend`): deleting or moving it
@@ -103,11 +162,14 @@ export function holdsProtected(word, ctx) {
   if (!word) return false;
   const abs = absPath(word, ctx);
   const rel = path.relative(ctx.root, abs);
-  if (rel.startsWith("..") || path.isAbsolute(rel)) return ctx.root === abs || ctx.root.startsWith(`${abs}/`);
-  if (isProtectedRel(rel)) return true;
+  if (rel.startsWith("..") || path.isAbsolute(rel)) {
+    if ((ctx.others ?? []).some((o) => inside(o, realish(abs)) || inside(realish(abs), o))) return true;
+    return ctx.root === abs || ctx.root.startsWith(`${abs}/`);
+  }
+  if (isProtectedRel(rel) && !autoAllowed(rel, ctx)) return true;
   if (!existsSync(abs)) return false;
   const tracked = spawnSync("git", ["ls-files", "-z", "--", rel || "."], { cwd: ctx.root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
-  if (tracked.status === 0 && tracked.stdout.split("\0").some((f) => f && isProtectedRel(f))) return true;
+  if (tracked.status === 0 && tracked.stdout.split("\0").some((f) => f && isProtectedRel(f) && !autoAllowed(f, ctx))) return true;
   const state = spawnSync("find", [abs, "-name", "node_modules", "-prune", "-o", "-type", "d", "-path", "*/.pmaster/state", "-print", "-quit"], { encoding: "utf8" });
   return Boolean(state.stdout?.trim());
 }
@@ -230,7 +292,7 @@ export function parse(cmd, { comments = false } = {}) {
     }
     // A comment: # at the start of a word after a blank, newline or ; runs to the end of the line (the newline is kept,
     // so the next line is read). Not after a redirect (`>#x` writes #x) or | & ( ) (zsh patterns such as (a|#*)).
-    if (skipComments && c === "#" && cur === null && mode === null && (i === 0 || /[ \t\n;]/.test(cmd[i - 1])) && PLAIN.test(seen + cmd.slice(from, i))) {
+    if (skipComments && c === "#" && cur === null && mode === null && (i === 0 || /[ \t\n;]/.test(cmd[i - 1])) && (comments === "all" || PLAIN.test(seen + cmd.slice(from, i)))) {
       seen += cmd.slice(from, i);
       const nl = cmd.indexOf("\n", i);
       i = nl < 0 ? cmd.length : nl;
@@ -300,6 +362,8 @@ export function parse(cmd, { comments = false } = {}) {
     i++;
   }
   endSeg();
+  // Quotes left open inside skipped comments can pair up and hide a command: then read it again with no comments.
+  if (comments !== "all" && from && !PLAIN.test(seen + cmd.slice(from))) return parse(cmd);
   segs.subs = subs;
   return segs;
 }
@@ -406,6 +470,18 @@ function checkGit(args, ctx, depth) {
     if (writes || (!reads && operands(rest.slice(keyAt + 1)).length > 0)) return "changing core.hooksPath or git aliases is not allowed";
     return null;
   }
+  // Forced deletes skip git's own refusals (branch not merged, worktree with changes): a person decides (real-use F17).
+  if (sub === "branch") {
+    const letters = shortLetters(rest);
+    const del = letters.includes("D") || letters.includes("d") || rest.includes("--delete");
+    if ((letters.includes("D") || (del && (letters.includes("f") || rest.includes("--force"))))) return "git branch -D deletes a branch even if it is not merged (needs a person; git branch -d is allowed)";
+    return null;
+  }
+  // A worktree in a temp directory (the judge's clean copies) may be force-removed.
+  const scratch = (a) => underTmp(absPath(a, ctx));
+  if (sub === "worktree" && rest[0] === "remove" && rest.some((a) => a === "--force" || /^-[a-zA-Z]*f/.test(a)) && !operands(rest.slice(1)).every(scratch)) {
+    return "git worktree remove --force discards the worktree's uncommitted changes (needs a person; without --force is allowed)";
+  }
   if (sub === "clean") {
     if (rest.some((a) => a === "-n" || a === "--dry-run" || /^-[a-zA-Z]*n/.test(a))) return null;
     if (/[xX]/.test(shortLetters(rest))) return "git clean -x/-X also deletes ignored files such as .pmaster/state (needs a person)";
@@ -458,7 +534,8 @@ export function patchTargets(text, strip) {
 // A patch applied in `dir` must not write a protected path. A patch that cannot be read is blocked: it cannot be checked.
 function patchWrites(files, dir, strip, ctx, what) {
   const rel = path.relative(ctx.root, dir);
-  if (rel === ".." || rel.startsWith("../") || path.isAbsolute(rel)) return null; // another repository or a scratch worktree
+  const outside = rel === ".." || rel.startsWith("../") || path.isAbsolute(rel);
+  if (outside && !otherOf(ctx, dir)) return null; // another repository or a scratch worktree
   if (!files.length) return `${what} reads the patch from a pipe, so its files cannot be checked; pass the patch file`;
   for (const f of files) {
     let text;
@@ -564,10 +641,12 @@ function checkGh(args, ctx) {
 const TMUX_DRIVE = new Set(["send-keys", "send", "new-session", "new", "new-window", "neww", "split-window", "splitw", "respawn-pane", "respawnp", "respawn-window", "respawnw", "paste-buffer", "pasteb", "run-shell", "run"]);
 function checkAuto(bin, args, ctx) {
   // `bash scripts/pmx-auto run` and `node scripts/lib/auto/main.mjs run` are the same as `scripts/pmx-auto run`.
+  // Any folder or form (cd scripts/lib/auto && node main.mjs resume): the script is judged by its resolved path, and
+  // the runner itself refuses a resume no person asked for (main.mjs resumeAllowed).
   if (/^(bash|sh|zsh|dash|ksh|node)$/.test(bin) && operands(args).length) {
     const i = args.indexOf(operands(args)[0]);
-    const script = path.basename(args[i]);
-    if (script === "pmx-auto" || (script === "main.mjs" && /(^|\/)auto\/main\.mjs$/.test(args[i]))) return checkAuto("pmx-auto", args.slice(i + 1), ctx);
+    const abs = absPath(args[i], ctx).split(path.sep).join("/");
+    if (path.basename(abs) === "pmx-auto" || /\/auto\/main\.mjs$/.test(abs)) return checkAuto("pmx-auto", args.slice(i + 1), ctx);
   }
   const ops = operands(args);
   if (bin === "pmx-auto" && ["run", "resume"].includes(ops[0])) return "pmx-auto run and resume are started by the /pmx-auto hook after a person picks [시작]";
@@ -668,6 +747,12 @@ function checkSegment(words, ctx, depth) {
 export function checkBash(command, ctx, depth = 0) {
   if (depth > 4) return "command nesting is too deep to check";
   const segs = parse(command, { comments: depth === 0 });
+  // Also check the reading where every word-start # is a comment, so no split of quotes across comments hides a command.
+  if (depth === 0 && command.includes("#")) {
+    const all = parse(command, { comments: "all" });
+    segs.push(...all);
+    segs.subs.push(...all.subs);
+  }
   for (const inner of segs.subs) {
     const r = checkBash(inner, ctx, depth + 1);
     if (r) return r;
@@ -710,7 +795,13 @@ export function contextFor(input) {
   // A leader session of autonomous work (the runner sets PMX_AUTO_RUN; a Bash command cannot change a hook's
   // environment) commits on its feature branch; pushing, pull requests and merging stay with the runner.
   if (process.env.PMX_AUTO_RUN && gitConfig(cfg).autoMerge) cfg = { ...cfg, git: { ...cfg.git, autoCommit: true, autoPush: false } };
-  return { root, cwd: input.cwd || root, cfg };
+  const ctx = { root, cwd: input.cwd || root, cfg };
+  if (process.env.PMX_AUTO_RUN) {
+    ctx.others = othersOf(root);
+    let grant; // looked up once, and only when a protected path comes up
+    ctx.grant = () => (grant === undefined ? (grant = autoGrant(root, cfg)) : grant);
+  }
+  return ctx;
 }
 
 const isMain = (() => {

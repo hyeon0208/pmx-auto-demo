@@ -1,0 +1,134 @@
+// pmx-init answers: the questions (shared by the terminal wizard and /pmx-start), defaults and validation.
+// An answers file is the whole input of an install: the same file always gives the same project.
+import { MODE_HELP, MODES, PRESETS } from "../git-config.mjs";
+
+const NAME = /^[a-z][a-z0-9-]{0,39}$/;
+const PACKAGE = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/;
+const OWNER = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
+
+export const defaultPackage = (name) => `com.example.${String(name ?? "").replaceAll("-", "")}`;
+export const dbName = (name) => name.replaceAll("-", "_");
+
+// Each question: key, label, kind (text | choice | bool), options (choice), fallback (default), when (shown only if).
+// disabled options are shown but cannot be picked; warn is printed when the option is picked.
+export const QUESTIONS = [
+  { key: "name", label: "Service name (lowercase letters, digits, -)", kind: "text", check: (v) => NAME.test(v) && !v.endsWith("-") },
+  {
+    key: "docsLanguage", label: "Document language", kind: "choice", fallback: () => "en",
+    options: [{ value: "en", label: "English" }, { value: "ko", label: "Korean" }, { value: "zh", label: "Chinese" }],
+  },
+  {
+    key: "gitMode", label: "Git mode (each task gets its own feature branch)", kind: "choice", fallback: () => "fast",
+    options: MODES.map((m) => ({ value: m, label: MODE_HELP[m] })),
+  },
+  { key: "mergeInto", label: "Merge finished work into", kind: "choice", fallback: () => "main", when: (a) => a.gitMode === "custom", options: [{ value: "main", label: "main" }, { value: "dev", label: "dev (gitflow)" }] },
+  { key: "needPR", label: "Only through a pull request a person merges", kind: "bool", fallback: () => false, when: (a) => a.gitMode === "custom" },
+  { key: "autoCommit", label: "The AI commits (no: it shows the commit commands)", kind: "bool", fallback: () => false, when: (a) => a.gitMode === "custom" },
+  { key: "autoPush", label: "The AI pushes the feature branch and opens its pull request", kind: "bool", fallback: () => false, when: (a) => a.gitMode === "custom" },
+  {
+    key: "backend", label: "Backend", kind: "choice", fallback: () => "spring-boot",
+    options: [
+      { value: "spring-boot", label: "Kotlin + Spring Boot" },
+      { value: "nestjs", label: "NestJS", disabled: "not available yet" },
+      { value: "none", label: "None" },
+    ],
+  },
+  {
+    key: "kotlinPackage", label: "Kotlin package", kind: "text", check: (v) => PACKAGE.test(v),
+    fallback: (a) => defaultPackage(a.name), when: (a) => a.backend === "spring-boot",
+  },
+  {
+    key: "frontend", label: "Frontend", kind: "choice", fallback: () => "react-vite",
+    options: [
+      { value: "react-vite", label: "React + Vite" },
+      { value: "nextjs", label: "Next.js (experimental)", warn: "Next.js is experimental and outside the v1 scope." },
+      { value: "nextjs-fullstack", label: "Next.js full stack", disabled: "not available yet" },
+      { value: "none", label: "None" },
+    ],
+  },
+  {
+    key: "design", label: "Design", kind: "choice", fallback: () => "ai",
+    options: [
+      { value: "ai", label: "AI design page (HTML)" },
+      { value: "pen", label: "Pen", disabled: "not available yet" },
+      { value: "none", label: "None" },
+    ],
+  },
+  {
+    key: "infra", label: "Infrastructure", kind: "choice", fallback: () => "terraform",
+    options: [{ value: "terraform", label: "Terraform" }, { value: "none", label: "None" }],
+  },
+  { key: "autoApply", label: "When a mistake repeats, the AI turns it into a check. Add that check right away? (no: it only proposes it. Checks in protected files are always a patch you apply)", kind: "bool", fallback: () => true },
+  { key: "githubOwner", label: "GitHub owner for CODEOWNERS", kind: "text", check: (v) => OWNER.test(v) },
+];
+
+export const DATABASE_NOTE = "Database: PostgreSQL (fixed, not asked).";
+
+export const visible = (q, a) => !q.when || q.when(a);
+
+// pmx-init --adopt (P3): the project already exists, so nothing is renamed (no kotlinPackage) and the stack names are
+// whatever its build files say (free names, Q9). checks are the project's own commands (workflow.config.json "checks").
+const STACK = /^[a-z0-9-]+$/;
+const REL = (v) => typeof v === "string" && v !== "" && !v.startsWith("/") && !/(^|\/)\.\.(\/|$)/.test(v);
+const ADOPT_QUESTIONS = QUESTIONS.filter((q) => q.key !== "kotlinPackage").map((q) =>
+  q.key === "backend" || q.key === "frontend" ? { key: q.key, label: `${q.label} (name from the build files, or none)`, kind: "text", check: (v) => STACK.test(v) } : q);
+
+// The "git" block of workflow.config.json for these answers (git-modes).
+export function gitBlock(a) {
+  if (a.gitMode !== "custom") return { mode: a.gitMode, ...PRESETS[a.gitMode] };
+  return { mode: "custom", mergeInto: a.mergeInto, needPR: a.needPR, autoCommit: a.autoCommit, autoPush: a.autoPush };
+}
+
+export function checkChecks(v) {
+  if (!Array.isArray(v) || !v.length) return ["checks: must be a non-empty list"];
+  const errors = [];
+  v.forEach((c, i) => {
+    const at = `checks[${i}]`;
+    if (!c || typeof c !== "object" || Array.isArray(c)) return errors.push(`${at}: must be an object`);
+    for (const k of Object.keys(c)) if (!["name", "cwd", "command", "paths", "needs"].includes(k)) errors.push(`${at}.${k}: unknown key`);
+    if (typeof c.name !== "string" || !STACK.test(c.name)) errors.push(`${at}.name: lowercase letters, digits and -`);
+    if (!REL(c.cwd)) errors.push(`${at}.cwd: a folder relative to the project root`);
+    if (typeof c.command !== "string" || !c.command) errors.push(`${at}.command: required`);
+    if (!Array.isArray(c.paths) || !c.paths.length || !c.paths.every(REL)) errors.push(`${at}.paths: a non-empty list of paths relative to the root`);
+    if (c.needs !== undefined && (!Array.isArray(c.needs) || !c.needs.every((n) => typeof n === "string" && STACK.test(n)))) errors.push(`${at}.needs: a list of command names`);
+  });
+  if (new Set(v.map((c) => c?.name)).size !== v.length) errors.push("checks: names must be different");
+  return errors;
+}
+
+// Returns { answers, errors }. answers has a fixed key order and only the keys that apply.
+// adopt: answers for pmx-init --adopt; the result starts with "adopt": true and may end with checks.
+export function normalize(raw, { adopt = false } = {}) {
+  const errors = [];
+  const a = {};
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { answers: null, errors: ["answers must be a JSON object"] };
+  const questions = adopt ? ADOPT_QUESTIONS : QUESTIONS;
+  const known = new Set([...questions.map((q) => q.key), ...(adopt ? ["adopt", "checks"] : [])]);
+  for (const k of Object.keys(raw)) if (!known.has(k)) errors.push(`${k}: unknown key`);
+  if (adopt && raw.adopt !== undefined && raw.adopt !== true) errors.push("adopt: must be true");
+  if (adopt && raw.checks !== undefined) errors.push(...checkChecks(raw.checks));
+  // Choices first: kotlinPackage and the main-only keys depend on them.
+  const order = [...questions.filter((q) => q.kind === "choice"), ...questions.filter((q) => q.kind !== "choice")];
+  for (const q of order) {
+    let v = raw[q.key];
+    if (!visible(q, { ...raw, ...a })) {
+      if (v !== undefined) errors.push(`${q.key}: does not apply with these answers; remove it`);
+      continue;
+    }
+    if (v === undefined && q.fallback) v = q.fallback({ ...raw, ...a });
+    if (v === undefined) { errors.push(`${q.key}: required`); continue; }
+    if (q.kind === "bool" && typeof v !== "boolean") errors.push(`${q.key}: must be true or false`);
+    if (q.kind === "text" && (typeof v !== "string" || !q.check(v))) errors.push(`${q.key}: "${v}" is not valid (${q.label})`);
+    if (q.kind === "choice") {
+      const opt = q.options.find((o) => o.value === v);
+      if (!opt) errors.push(`${q.key}: must be one of ${q.options.filter((o) => !o.disabled).map((o) => o.value).join(", ")}`);
+      else if (opt.disabled) errors.push(`${q.key}: ${v} is ${opt.disabled}`);
+    }
+    a[q.key] = v;
+  }
+  if (errors.length) return { answers: null, errors };
+  const answers = adopt ? { adopt: true } : {};
+  for (const q of questions) if (q.key in a) answers[q.key] = a[q.key];
+  if (adopt && raw.checks !== undefined) answers.checks = raw.checks;
+  return { answers, errors };
+}
