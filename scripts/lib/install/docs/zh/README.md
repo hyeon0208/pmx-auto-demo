@@ -1,0 +1,16 @@
+# {{name}}
+
+由 pmaster(`pmx-init`)创建。规则见 `AGENTS.md`，技能见 `SKILLS.md`。
+
+## 开始
+
+```sh
+scripts/doctor          # 检查所需工具
+npm ci                  # 根目录脚本(配置与文档检查)
+(cd frontend && npm ci) <!-- if:frontend -->
+scripts/dev-up          # docker compose up：启动数据库、后端和前端（开发配置） <!-- if:backend -->
+scripts/verify          # VERIFIED 才算完成
+```
+
+规划、计划与任务:`product/PRODUCT.md`、`PLAN.md`、`TASKS.md`。
+文档索引(主题文档与决策记录):[docs/INDEX.md](docs/INDEX.md)。

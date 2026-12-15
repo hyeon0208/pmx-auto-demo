@@ -16,6 +16,8 @@ import { clearStop, isStopped, paths, pidAlive, readJson, setStop, stateDir, wri
 
 export const START_QUESTION = "자율 작업을 시작할까요?";
 export const START_LABEL = "시작";
+// Tells the window's model to show the progress live (skill: "Watching").
+export const WATCH_NOTE = "이제 진행 상황을 이 창에 실시간으로 보여 주세요: .claude/skills/pmx-auto/SKILL.md의 Watching 절대로. 이 창은 닫아도 작업은 계속됩니다. 다시 보려면 /pmx-auto watch, 정지는 /pmx-auto stop.";
 // Subcommands are English only (one form to remember and to document).
 const STOP_WORDS = /^stop$/i;
 const STATUS_WORDS = /^status$/i;
@@ -89,7 +91,7 @@ export function onPrompt(input, env = process.env, root = env.CLAUDE_PROJECT_DIR
     clearStop(dir);
     writeJson(paths(dir).approval, { ...readJson(paths(dir).approval, {}), resumedAt: new Date().toISOString(), resumedBy: "person" });
     const pid = startRunner(root, dir, "resume");
-    return { block: `자율 작업을 이어 갑니다 (pid ${pid}).\n${statusText(dir)}` };
+    return { block: `자율 작업을 이어 갑니다 (pid ${pid}). 진행을 보려면 /pmx-auto watch\n${statusText(dir)}` };
   }
   const run = readJson(paths(dir).run);
   if (run && pidAlive(run.pid)) return { block: `이 저장소에서 이미 자율 작업이 돌고 있습니다.\n${statusText(dir)}` };
@@ -114,7 +116,7 @@ export function onAnswer(input, env = process.env, root = env.CLAUDE_PROJECT_DIR
   writeJson(paths(dir).approval, { by: "person", promptId: pending.promptId, sessionId: pending.sessionId, words: pending.words, tasks: pending.tasks, notes: pending.notes ?? [], at: new Date().toISOString(), runId: null });
   writeJson(paths(dir).pending, null);
   const pid = startRunner(root, dir, "run");
-  return { context: `자율 작업을 시작했습니다 (pid ${pid}). 이 창은 닫아도 됩니다. 상태는 /pmx-auto status, 정지는 /pmx-auto stop.` };
+  return { context: `자율 작업을 시작했습니다 (pid ${pid}). ${WATCH_NOTE}` };
 }
 
 // The report summary once, at the next prompt or session start after a run ends (intent 1-4: "끝나면 창에 나오고,
